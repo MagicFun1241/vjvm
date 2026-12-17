@@ -1,0 +1,430 @@
+module vjvm
+
+import sync
+
+// Runtime class representation: parsed JavaClass + resolved hierarchy, field
+// slot layouts, static storage and the per-class initialization state machine
+// (JVMS 5.5).
+
+pub enum InitState {
+	not_started
+	in_progress
+	done
+	erroneous
+}
+
+pub struct LayoutEntry {
+pub:
+	name string
+	desc string
+	kind ValueKind
+}
+
+pub struct MethodTarget {
+pub:
+	rc &RuntimeClass
+	m  &MethodInfo
+}
+
+pub struct FieldTarget {
+pub mut:
+	rc        &RuntimeClass
+	slot      int
+	is_static bool
+}
+
+@[heap]
+pub struct RuntimeClass {
+pub mut:
+	name           string
+	class          JavaClass
+	superc         ?&RuntimeClass
+	interfaces     []&RuntimeClass
+	layout         []LayoutEntry
+	field_slot     map[string]int
+	static_layout  []LayoutEntry
+	static_slot    map[string]int
+	statics        []JavaValue
+	methods_by_key map[string]&MethodInfo
+	is_interface   bool
+	is_abstract    bool
+	synthetic      bool
+	state       InitState = .not_started
+	init_thread u64
+	err         ?ObjectRef
+	init_lock   &sync.Mutex
+	init_cond   &sync.Cond
+	mirror      ObjectRef
+}
+
+pub fn (rc &RuntimeClass) has_default_methods() bool {
+	for m in rc.class.methods {
+		if m.access & acc_static == 0 && m.access & acc_private == 0 && m.access & acc_abstract == 0
+			&& m.code.len > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// build_runtime_class resolves super + interfaces recursively and computes
+// field layouts. Must be called without VM locks held (allocates the mirror).
+fn (mut vm Vm) build_runtime_class(mut jc JavaClass) !&RuntimeClass {
+	mut superc := ?&RuntimeClass(none)
+	if jc.super_name.len > 0 {
+		superc = vm.resolve_class(jc.super_name)!
+	} else if jc.name != 'java/lang/Object' {
+		superc = vm.resolve_class('java/lang/Object')!
+	}
+	mut ifaces := []&RuntimeClass{}
+	for iname in jc.interfaces {
+		ifaces << vm.resolve_class(iname)!
+	}
+	mut layout := []LayoutEntry{}
+	mut field_slot := map[string]int{}
+	if s := superc {
+		layout = s.layout.clone()
+		for k, v in s.field_slot {
+			field_slot[k] = v
+		}
+	}
+	for f in jc.fields {
+		if f.access & acc_static != 0 {
+			continue
+		}
+		key := '${f.name}:${f.descriptor}'
+		if key in field_slot {
+			continue // own field shadows inherited same-signature entry
+		}
+		field_slot[key] = layout.len
+		layout << LayoutEntry{ name: f.name, desc: f.descriptor, kind: f.kind }
+	}
+	mut slayout := []LayoutEntry{}
+	mut sslot := map[string]int{}
+	for f in jc.fields {
+		if f.access & acc_static == 0 {
+			continue
+		}
+		key := '${f.name}:${f.descriptor}'
+		if key in sslot {
+			continue
+		}
+		sslot[key] = slayout.len
+		slayout << LayoutEntry{ name: f.name, desc: f.descriptor, kind: f.kind }
+	}
+	mut methods_by_key := map[string]&MethodInfo{}
+	for i, _ in jc.methods {
+		m := &jc.methods[i]
+		methods_by_key['${m.name}:${m.descriptor}'] = m
+	}
+	ilock := sync.new_mutex()
+	mut rc := &RuntimeClass{
+		name:           jc.name
+		class:          jc
+		superc:         superc
+		interfaces:     ifaces
+		layout:         layout
+		field_slot:     field_slot
+		static_layout:  slayout
+		static_slot:    sslot
+		statics:        []JavaValue{len: slayout.len, init: zero_value(.int)}
+		methods_by_key: methods_by_key
+		is_interface:   jc.access & acc_interface != 0
+		is_abstract:    jc.access & acc_abstract != 0
+		synthetic:      jc.synthetic
+		init_lock:      ilock
+		init_cond:      sync.new_cond(ilock)
+		mirror:         vm.alloc_class_mirror(jc.name)!
+	}
+	return rc
+}
+
+// resolve_class returns the runtime class, loading and linking on first use.
+// Never runs interpreter code; initialization happens in ensure_initialized.
+pub fn (mut vm Vm) resolve_class(name string) !&RuntimeClass {
+	vm.classes_sync.rlock()
+	if rc := vm.classes[name] {
+		vm.classes_sync.runlock()
+		return rc
+	}
+	vm.classes_sync.runlock()
+
+	if vm.known_synth_class(name) {
+		if rc := vm.synth_runtime_class(name) {
+			return rc
+		}
+	}
+
+	data := vm.loader.load_bytes(name)!
+	mut jc := parse_class(data)!
+	rc := vm.build_runtime_class(mut jc)!
+	if rc.name != name {
+		return VmError{ kind: .linkage, message: 'defined name ${rc.name} differs from requested ${name}', offset: -1 }
+	}
+	if vm.config.verify {
+		verify_class(rc)!
+	}
+	vm.classes_sync.lock()
+	defer {
+		vm.classes_sync.unlock()
+	}
+	if existing := vm.classes[name] {
+		return existing // another thread won the race
+	}
+	vm.classes[name] = rc
+	return rc
+}
+
+// define_class registers pre-parsed bytes under an explicit name.
+pub fn (mut vm Vm) define_class(name string, data []u8) ! {
+	mut jc := parse_class(data)!
+	if jc.name != name {
+		return VmError{ kind: .linkage, message: 'defined name ${name} differs from class name ${jc.name}', offset: -1 }
+	}
+	rc := vm.build_runtime_class(mut jc)!
+	vm.classes_sync.lock()
+	defer {
+		vm.classes_sync.unlock()
+	}
+	vm.classes[name] = rc
+	vm.loader.add_bytes(name, data)
+}
+
+// --------------------------------------------------------------------------
+// Resolution (JVMS 5.4.3)
+// --------------------------------------------------------------------------
+
+// resolve_method walks the class chain, then interfaces (default methods),
+// then Object. Returns the first exact name+descriptor match.
+pub fn (mut vm Vm) resolve_method(rc &RuntimeClass, name string, desc string) !MethodTarget {
+	mut cur := rc
+	for {
+		if m := cur.methods_by_key['${name}:${desc}'] {
+			return MethodTarget{ rc: cur, m: m }
+		}
+		if s := cur.superc {
+			cur = s
+		} else {
+			break
+		}
+	}
+	// maximally-specific default methods: BFS over interfaces
+	mut found := ?MethodTarget(none)
+	mut queue := []&RuntimeClass{}
+	for i in 0 .. rc.interfaces.len {
+		queue << rc.interfaces[i]
+	}
+	for queue.len > 0 {
+		ifc := queue[0]
+		queue = queue[1..]
+		if m := ifc.methods_by_key['${name}:${desc}'] {
+			if m.access & acc_abstract == 0 {
+				if f := found {
+					if f.rc != ifc {
+						return VmError{ kind: .linkage, message: 'ambiguous default method ${name}${desc}', offset: -1 }
+					}
+				} else {
+					found = MethodTarget{ rc: ifc, m: m }
+				}
+			}
+		}
+		for i in 0 .. ifc.interfaces.len {
+			queue << ifc.interfaces[i]
+		}
+	}
+	if f := found {
+		return f
+	}
+	if rc.name != 'java/lang/Object' {
+		obj := vm.resolve_class('java/lang/Object')!
+		if m := obj.methods_by_key['${name}:${desc}'] {
+			return MethodTarget{ rc: obj, m: m }
+		}
+	}
+	return VmError{ kind: .linkage, message: 'method not found: ${rc.name}.${name}${desc}', offset: -1 }
+}
+
+// resolve_interface_method per JVMS 5.4.3.4.
+pub fn (mut vm Vm) resolve_interface_method(rc &RuntimeClass, name string, desc string) !MethodTarget {
+	if m := rc.methods_by_key['${name}:${desc}'] {
+		return MethodTarget{ rc: rc, m: m }
+	}
+	mut queue := []&RuntimeClass{}
+	for i in 0 .. rc.interfaces.len {
+		queue << rc.interfaces[i]
+	}
+	for queue.len > 0 {
+		ifc := queue[0]
+		queue = queue[1..]
+		if m := ifc.methods_by_key['${name}:${desc}'] {
+			return MethodTarget{ rc: ifc, m: m }
+		}
+		for i in 0 .. ifc.interfaces.len {
+			queue << ifc.interfaces[i]
+		}
+	}
+	obj := vm.resolve_class('java/lang/Object')!
+	if m := obj.methods_by_key['${name}:${desc}'] {
+		return MethodTarget{ rc: obj, m: m }
+	}
+	return VmError{ kind: .linkage, message: 'interface method not found: ${rc.name}.${name}${desc}', offset: -1 }
+}
+
+// resolve_static_method finds a static method in the chain.
+pub fn (mut vm Vm) resolve_static_method(rc &RuntimeClass, name string, desc string) !MethodTarget {
+	mut cur := rc
+	for {
+		if m := cur.methods_by_key['${name}:${desc}'] {
+			if m.access & acc_static != 0 {
+				return MethodTarget{ rc: cur, m: m }
+			}
+		}
+		if s := cur.superc {
+			cur = s
+		} else {
+			break
+		}
+	}
+	return VmError{ kind: .linkage, message: 'static method not found: ${rc.name}.${name}${desc}', offset: -1 }
+}
+
+// resolve_field per JVMS 5.4.3.2: class, then interfaces (recursively), then
+// superclass chain.
+pub fn (mut vm Vm) resolve_field(rc &RuntimeClass, name string, desc string) !FieldTarget {
+	key := '${name}:${desc}'
+	mut cur := rc
+	for {
+		if slot := cur.field_slot[key] {
+			return FieldTarget{ rc: cur, slot: slot, is_static: false }
+		}
+		if slot := cur.static_slot[key] {
+			return FieldTarget{ rc: cur, slot: slot, is_static: true }
+		}
+		mut queue := []&RuntimeClass{}
+		for i in 0 .. cur.interfaces.len {
+			queue << cur.interfaces[i]
+		}
+		for queue.len > 0 {
+			ifc := queue[0]
+			queue = queue[1..]
+			if slot := ifc.field_slot[key] {
+				return FieldTarget{ rc: ifc, slot: slot, is_static: false }
+			}
+			if slot := ifc.static_slot[key] {
+				return FieldTarget{ rc: ifc, slot: slot, is_static: true }
+			}
+			for i in 0 .. ifc.interfaces.len {
+				queue << ifc.interfaces[i]
+			}
+		}
+		if s := cur.superc {
+			cur = s
+		} else {
+			break
+		}
+	}
+	return VmError{ kind: .linkage, message: 'field not found: ${rc.name}.${name} ${desc}', offset: -1 }
+}
+
+// --------------------------------------------------------------------------
+// Initialization (JVMS 5.5)
+// --------------------------------------------------------------------------
+
+// ensure_initialized runs <clinit> on first active use. Java exceptions
+// during init mark the class erroneous and are rethrown to all waiters.
+pub fn (mut vm Vm) ensure_initialized(mut rc &RuntimeClass, mut ts &ThreadState) ! {
+	rc.init_lock.lock()
+	for rc.state == .in_progress && rc.init_thread != ts.id {
+		rc.init_cond.wait()
+	}
+	if rc.state == .done {
+		rc.init_lock.unlock()
+		return
+	}
+	if rc.state == .erroneous {
+		e := rc.err or { ObjectRef{ id: 0 } }
+		rc.init_lock.unlock()
+		return VmError{ kind: .java_throw, message: 'class ${rc.name} failed initialization', exception: e, offset: -1 }
+	}
+	if rc.state == .in_progress && rc.init_thread == ts.id {
+		rc.init_lock.unlock()
+		return // reentrant init (circularity) — proceed
+	}
+	rc.state = .in_progress
+	rc.init_thread = ts.id
+	rc.init_lock.unlock()
+
+	mut result := ?IError(none)
+	vm.initialize_class_body(mut rc, mut ts) or { result = err }
+
+	rc.init_lock.lock()
+	if e := result {
+		rc.state = .erroneous
+		if e is VmError {
+			ve := e as VmError
+			if ve.is_java() {
+				rc.err = ve.exception
+			} else {
+				rc.err = ObjectRef{ id: 0 }
+			}
+		} else {
+			rc.err = ObjectRef{ id: 0 }
+		}
+		rc.init_cond.broadcast()
+		rc.init_lock.unlock()
+		return e
+	}
+	rc.state = .done
+	rc.init_cond.broadcast()
+	rc.init_lock.unlock()
+}
+
+fn (mut vm Vm) initialize_class_body(mut rc &RuntimeClass, mut ts &ThreadState) ! {
+	// superclass first
+	if s := rc.superc {
+		mut src := s
+		vm.ensure_initialized(mut src, mut ts)!
+	}
+	// superinterfaces declaring default methods
+	for ifc in rc.interfaces {
+		if ifc.has_default_methods() {
+			mut ic := ifc
+			vm.ensure_initialized(mut ic, mut ts)!
+		}
+	}
+	// ConstantValue statics
+	for f in rc.class.fields {
+		if f.access & acc_static != 0 && f.has_const {
+			slot := rc.static_slot['${f.name}:${f.descriptor}'] or { continue }
+			v := vm.cp_constant_value(rc.class, f.const_cp)!
+			rc.statics[slot] = v
+		}
+	}
+	// builtin static prefill hook (synthesized JDK classes)
+	if hook := vm.init_hooks[rc.name] {
+		hook(mut vm, mut rc)!
+	}
+	// <clinit>
+	if m := rc.methods_by_key['<clinit>:()V'] {
+		vm.call_target(MethodTarget{ rc: rc, m: m }, null_ref, [], mut ts)!
+	}
+}
+
+// cp_constant_value resolves a ConstantValue index to a JavaValue (strings
+// interned on demand).
+pub fn (mut vm Vm) cp_constant_value(jc JavaClass, idx u16) !JavaValue {
+	if int(idx) >= jc.constants.len {
+		return VmError{ kind: .format, message: 'ConstantValue index out of range', offset: -1 }
+	}
+	c := jc.constants[idx]
+	match c.kind {
+		.integer { return int_value_i64(c.i) }
+		.long { return long_value(c.i) }
+		.float { return float_value(f32(c.f)) }
+		.double { return double_value(c.f) }
+		.string { return reference_value(vm.intern_units(c.units)!) }
+		else {
+			return VmError{ kind: .format, message: 'bad ConstantValue kind ${c.kind}', offset: -1 }
+		}
+	}
+}

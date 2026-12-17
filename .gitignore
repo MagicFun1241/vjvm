@@ -1,0 +1,19 @@
+# build outputs
+*.exe
+*.dll
+*.o
+*.obj
+*.lib
+
+# compiled java test fixtures
+test/classes/
+
+# jars produced during testing
+test/*.jar
+
+# V build cache
+.v/
+
+# OS noise
+Thumbs.db
+.DS_Store
