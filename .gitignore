@@ -1,6 +1,7 @@
 # build outputs
 *.exe
 *.dll
+*.exe.manifest
 *.o
 *.obj
 *.lib
