@@ -14,7 +14,7 @@ fn opcode_operand_len(op u8) int {
 	return match op {
 		0x10 { 1 } // bipush
 		0x11 { 2 } // sipush
-		0x12 { 2 } // ldc (1 idx + we treat conservatively as up to 2)
+		0x12 { 1 } // ldc (one-byte CP index)
 		0x13, 0x14 { 2 } // ldc_w, ldc2_w
 		0x15...0x19 { 1 }
 		0x36...0x3a { 1 }

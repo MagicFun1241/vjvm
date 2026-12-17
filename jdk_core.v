@@ -127,8 +127,11 @@ fn synth_specs() []SynthSpec {
 		cls_with('java/util/ArrayList', 'java/lang/Object', [], ['java/util/List', 'java/lang/Cloneable', 'java/io/Serializable']),
 		cls_with('java/util/HashMap', 'java/lang/Object', [], ['java/util/Map']),
 		cls_with('java/util/HashSet', 'java/lang/Object', [], ['java/util/Set']),
+		cls_with('java/util/LinkedHashMap', 'java/util/HashMap', [], ['java/util/Map']),
+		cls_with('java/util/LinkedHashSet', 'java/util/HashSet', [], ['java/util/Set']),
 		cls_with('java/util/Arrays', 'java/lang/Object', [], []),
 		cls_with('java/util/Collections', 'java/lang/Object', [], []),
+		cls_with('java/util/Locale', 'java/lang/Object', [sf('ROOT', 'Ljava/util/Locale;'), sf('ENGLISH', 'Ljava/util/Locale;'), sf('US', 'Ljava/util/Locale;')], []),
 		cls('java/lang/invoke/MethodHandles', 'java/lang/Object'),
 		cls('java/lang/invoke/MethodHandles$Lookup', 'java/lang/Object'),
 		cls('java/lang/invoke/MethodType', 'java/lang/Object'),
@@ -237,6 +240,16 @@ fn (mut vm Vm) set_inst_slot(rc &RuntimeClass, r ObjectRef, key string, v JavaVa
 
 fn (mut vm Vm) reg(class_name string, method string, desc string, f NativeFn) {
 	vm.register_native(class_name, method, desc, f)
+}
+
+// unbox returns the wrapped primitive of a boxed value (Integer/Double/...)
+// or the reference itself for non-box objects.
+pub fn (mut vm Vm) unbox(r ObjectRef) !JavaValue {
+	o := vm.heap(r)!
+	if o.kind == .instance && o.slots.len == 1 {
+		return o.slots[0]
+	}
+	return reference_value(r)
 }
 
 // --------------------------------------------------------------------------
@@ -1430,6 +1443,14 @@ fn (mut vm Vm) register_hooks() ! {
 	vm.init_hooks['java/lang/Math'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
 		vm.set_static_slot_rc(mut rc, 'PI', double_value(math.pi))!
 		vm.set_static_slot_rc(mut rc, 'E', double_value(math.e))!
+	}
+	vm.init_hooks['java/util/Locale'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
+		root := vm.alloc_instance('java/util/Locale', 0)!
+		en := vm.alloc_instance('java/util/Locale', 0)!
+		us := vm.alloc_instance('java/util/Locale', 0)!
+		vm.set_static_slot_rc(mut rc, 'ROOT', reference_value(root))!
+		vm.set_static_slot_rc(mut rc, 'ENGLISH', reference_value(en))!
+		vm.set_static_slot_rc(mut rc, 'US', reference_value(us))!
 	}
 	vm.init_hooks['java/lang/StrictMath'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
 		vm.set_static_slot_rc(mut rc, 'PI', double_value(math.pi))!

@@ -214,6 +214,18 @@ fn (mut vm Vm) register_arraylist_natives() {
 		o.jlist = []JavaValue{}
 		return void_value()
 	})
+	vm.reg('java/util/ArrayList', '<init>', '(Ljava/util/Collection;)V', fn (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
+		mut o := vm.heap(ctx.receiver)!
+		mut items := []JavaValue{}
+		if !is_null(args[0]) {
+			src := vm.jlist_of(args[0].ref) or { []JavaValue{} }
+			for v in src {
+				items << v
+			}
+		}
+		o.jlist = items
+		return void_value()
+	})
 	vm.reg('java/util/ArrayList', 'size', '()I', fn (mut vm Vm, mut ctx NativeContext, _args []JavaValue) !JavaValue {
 		l := vm.jlist_of(ctx.receiver)!
 		return int_value(l.len)
@@ -673,7 +685,10 @@ fn (mut vm Vm) register_arrays_natives() ! {
 	descs := ['([I)', '([J)', '([Z)', '([C)', '([F)', '([D)', '([B)', '([S)', '([Ljava/lang/Object;)']
 	for d in descs {
 		dd := d
-		vm.reg('java/util/Arrays', 'toString', '${dd}Ljava/lang/String;', fn (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
+		vm.reg('java/util/Arrays', 'toString', '${dd}Ljava/lang/String;', fn [dd] (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
+			$if debug_arr ? {
+				eprintln('Arrays.toString ${dd} args=${args.len} kind=${args[0].kind} id=${args[0].ref.id}')
+			}
 			if is_null(args[0]) {
 				return vm.new_java_string_pub(string_to_units('null'))!
 			}
@@ -702,6 +717,22 @@ fn (mut vm Vm) register_arrays_natives() ! {
 			o.arr[i] = args[1]
 		}
 		return void_value()
+	})
+	// Arrays.asList — backed by an ArrayList over the array contents
+	// (deviation: add/remove succeed where real Java throws
+	// UnsupportedOperationException)
+	vm.reg('java/util/Arrays', 'asList', '([Ljava/lang/Object;)Ljava/util/List;', fn (mut vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
+		list_ref := vm.alloc_instance('java/util/ArrayList', 0)!
+		mut lo := vm.heap(list_ref)!
+		mut items := []JavaValue{}
+		if !is_null(args[0]) {
+			ao := vm.heap(args[0].ref)!
+			for v in ao.arr {
+				items << v
+			}
+		}
+		lo.jlist = items
+		return reference_value(list_ref)
 	})
 }
 
@@ -772,7 +803,46 @@ fn (mut vm Vm) array_contents_to_string(r ObjectRef, mut ts &ThreadState) !strin
 // Collections
 // --------------------------------------------------------------------------
 
+// vm_list_of_impl backs List.of: accepts either a single Object[] argument
+// (the varargs array form) or the fixed-arity element forms.
+fn vm_list_of_impl(mut vm Vm, args []JavaValue) !JavaValue {
+	list_ref := vm.alloc_instance('java/util/ArrayList', 0)!
+	mut lo := vm.heap(list_ref)!
+	mut items := []JavaValue{}
+	if args.len == 1 && args[0].kind == .reference && !is_null(args[0]) {
+		ao := vm.heap(args[0].ref)!
+		if ao.kind == .array {
+			for v in ao.arr {
+				items << v
+			}
+		} else {
+			items << args[0]
+		}
+	} else {
+		for v in args {
+			items << v
+		}
+	}
+	lo.jlist = items
+	return reference_value(list_ref)
+}
+
 fn (mut vm Vm) register_collections_natives() ! {
+	vm.reg('java/util/List', 'of', '([Ljava/lang/Object;)Ljava/util/List;', fn (mut vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
+		return vm_list_of_impl(mut vm, args)
+	})
+	// fixed-arity overloads of(E)/of(E,E)/... (javac picks these for <= 10 args)
+	for n := 0; n <= 10; n++ {
+		mut d := '('
+		for _ in 0 .. n {
+			d += 'Ljava/lang/Object;'
+		}
+		d += ')Ljava/util/List;'
+		dd := d
+		vm.reg('java/util/List', 'of', dd, fn (mut vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
+			return vm_list_of_impl(mut vm, args)
+		})
+	}
 	vm.reg('java/util/Collections', 'reverse', '(Ljava/util/List;)V', fn (mut vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
 		mut o := vm.heap(args[0].ref)!
 		l := o.jlist or { []JavaValue{} }

@@ -4,7 +4,7 @@
 import os
 
 const golden_classes = [
-	'Hello', 'Mini', 'Arith', 'Exc', 'T2', 'Oop', 'Recipe', 'Coll', 'Lam', 'RecMain', 'Static', 'ThrMin', 'Thr',
+	'Hello', 'Mini', 'Arith', 'Exc', 'T2', 'Oop', 'Recipe', 'Coll', 'Lam', 'RecMain', 'Static', 'ThrMin', 'Thr', 'Probe', 'At',
 ]
 
 struct RunOut {
@@ -13,7 +13,7 @@ struct RunOut {
 }
 
 fn runvjvm(cli string, class_name string) RunOut {
-	r := os.execute('${cli} -cp test/classes ${class_name}')
+	r := os.execute("${cli} -cp test/classes ${class_name}")
 	return RunOut{ out: r.output.replace('\r\n', '\n'), ex: r.exit_code }
 }
 
@@ -48,7 +48,7 @@ fn main() {
 	}
 	mut fails := 0
 	for c in golden_classes {
-		v := runvjvm('"${cli}"', c)
+		v := runvjvm(cli, c)
 		j := runjava(c)
 		if v.out.trim_space() == j.out.trim_space() && v.ex == j.ex {
 			println('OK   ${c}')

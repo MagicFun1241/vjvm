@@ -183,7 +183,9 @@ pub fn parse_method_descriptor(desc string) !MethodDesc {
 	mut i := 1
 	for i < desc.len && desc[i] != `)` {
 		start := i
+		mut is_array := false
 		for i < desc.len && desc[i] == `[` {
+			is_array = true
 			i++
 		}
 		if i >= desc.len {
@@ -203,6 +205,9 @@ pub fn parse_method_descriptor(desc string) !MethodDesc {
 		} else {
 			kind = primitive_kind(c)!
 			i++
+		}
+		if is_array {
+			kind = .reference
 		}
 		t := desc[start..i]
 		d.args << t

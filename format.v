@@ -95,7 +95,8 @@ fn java_sci(s string) string {
 // printf formatter (String.format / PrintStream.printf)
 // --------------------------------------------------------------------------
 
-pub fn java_format(fmt string, args []JavaValue, conv fn (mut vm Vm, mut ts &ThreadState, v JavaValue) !string, mut vm Vm, mut ts &ThreadState) !string {
+pub fn java_format(fmt string, args0 []JavaValue, conv fn (mut vm Vm, mut ts &ThreadState, v JavaValue) !string, mut vm Vm, mut ts &ThreadState) !string {
+	mut args := args0.clone()
 	mut out := []u16{}
 	fb := fmt.bytes()
 	mut ai := 0
@@ -163,6 +164,12 @@ pub fn java_format(fmt string, args []JavaValue, conv fn (mut vm Vm, mut ts &Thr
 		}
 		conv_c := fb[i]
 		i++
+		// printf/format arguments arrive boxed for wrapper conversions
+		if ai < args.len && args[ai].kind == .reference && conv_c !in [`s`, `S`, `b`, `n`] {
+			if !is_null(args[ai]) {
+				args[ai] = vm.unbox(args[ai].ref) or { args[ai] }
+			}
+		}
 		if conv_c == `s` || conv_c == `S` {
 			if ai >= args.len {
 				return VmError{ kind: .runtime, message: 'format: missing argument', offset: -1 }

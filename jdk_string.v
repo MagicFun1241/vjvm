@@ -640,6 +640,34 @@ fn sb_append_units(vm &Vm, ctx &NativeContext, v JavaValue, desc string) ![]u16 
 // --------------------------------------------------------------------------
 
 fn (mut vm Vm) register_string_format() {
+	// Locale overloads accept and ignore the locale (formatting is
+	// Locale.ROOT-style: '.' decimal separator)
+	locale_descs := [
+		'(Ljava/util/Locale;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;',
+	]
+	for d in locale_descs {
+		vm.reg('java/lang/String', 'format', d, fn (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
+			fmt_s := vm.string_of_ref(args[1].ref)!
+			oarr := vm.heap(args[2].ref)!
+			mut jargs := []JavaValue{}
+			for v in oarr.arr {
+				jargs << v
+			}
+			conv := fn (mut vm Vm, mut ts &ThreadState, v JavaValue) !string {
+				if is_null(v) {
+					return 'null'
+				}
+				o := vm.heap(v.ref)!
+				if o.kind == .string {
+					return units_to_string(o.units)
+				}
+				return vm.java_tostring_value(v.ref, mut ts)!
+			}
+			mut ts := ctx.thread
+			s := java_format(fmt_s, jargs, conv, mut vm, mut ts) or { return err }
+			return vm.new_java_string(string_to_units(s))!
+		})
+	}
 	vm.reg('java/lang/String', 'format', '(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;', fn (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
 		fmt_s := vm.string_of_ref(args[0].ref)!
 		oarr := vm.heap(args[1].ref)!
