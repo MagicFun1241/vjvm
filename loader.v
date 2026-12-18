@@ -27,6 +27,7 @@ pub mut:
 	jar_data map[string][]u8
 }
 
+// new_loader builds a ClassLoader from directory/JAR paths.
 pub fn new_loader(paths []string) !&ClassLoader {
 	mut l := &ClassLoader{
 		cache:    map[string][]u8{}
@@ -47,10 +48,12 @@ pub fn new_loader(paths []string) !&ClassLoader {
 	return l
 }
 
+// add_bytes registers in-memory class-file bytes.
 pub fn (mut l ClassLoader) add_bytes(name string, data []u8) {
 	l.entries << LoaderEntry{ kind: .bytes, name: name, data: data.clone() }
 }
 
+// add_jar registers a JAR file entry.
 pub fn (mut l ClassLoader) add_jar(path string) ! {
 	data := os.read_bytes(path) or {
 		return VmError{ kind: .io, message: 'cannot read jar ${path}: ${err}', offset: -1 }

@@ -6,24 +6,22 @@ import math
 // resolved eagerly where they only reference earlier entries (utf8/class/nat
 // text), so later resolution work only needs the VM for classes and strings.
 
-pub const (
-	acc_public       = 0x0001
-	acc_private      = 0x0002
-	acc_protected    = 0x0004
-	acc_static       = 0x0008
-	acc_final        = 0x0010
-	acc_super        = 0x0020
-	acc_synchronized = 0x0020
-	acc_volatile     = 0x0040
-	acc_bridge       = 0x0040
-	acc_varargs      = 0x0080
-	acc_native       = 0x0100
-	acc_interface    = 0x0200
-	acc_abstract     = 0x0400
-	acc_strict       = 0x0800
-	acc_synthetic    = 0x1000
-	acc_enum         = 0x4000
-)
+pub const acc_public = 0x0001
+pub const acc_private = 0x0002
+pub const acc_protected = 0x0004
+pub const acc_static = 0x0008
+pub const acc_final = 0x0010
+pub const acc_super = 0x0020
+pub const acc_synchronized = 0x0020
+pub const acc_volatile = 0x0040
+pub const acc_bridge = 0x0040
+pub const acc_varargs = 0x0080
+pub const acc_native = 0x0100
+pub const acc_interface = 0x0200
+pub const acc_abstract = 0x0400
+pub const acc_strict = 0x0800
+pub const acc_synthetic = 0x1000
+pub const acc_enum = 0x4000
 
 pub enum CpKind {
 	empty
@@ -49,12 +47,12 @@ pub enum CpKind {
 pub struct Constant {
 pub mut:
 	kind  CpKind
-	a     u32   // raw first operand: index, bootstrap index, handle kind, value
-	b     u32   // raw second operand: index
+	a     u32    // raw first operand: index, bootstrap index, handle kind, value
+	b     u32    // raw second operand: index
 	s     string // utf8 text / class name / nat name / resolved descriptor carrier
 	desc  string // nat descriptor / methodtype descriptor / ref descriptor
 	cls   string // resolved class for field/method refs and method handles
-	units []u16 // exact UTF-16 content of utf8 entries
+	units []u16  // exact UTF-16 content of utf8 entries
 	i     i64
 	f     f64
 }
@@ -111,23 +109,24 @@ pub mut:
 
 pub struct JavaClass {
 pub mut:
-	name        string
-	super_name  string
-	access      u16
-	constants   []Constant
-	fields      []FieldInfo
-	methods     []MethodInfo
-	interfaces  []string
-	major       u16
-	nest_host   string
-	permitted   []string
+	name              string
+	super_name        string
+	access            u16
+	constants         []Constant
+	fields            []FieldInfo
+	methods           []MethodInfo
+	interfaces        []string
+	major             u16
+	nest_host         string
+	permitted         []string
 	record_components []RecordComponent
-	bootstraps  []BootstrapMethod
-	signature   string
-	source_file string
-	synthetic   bool
+	bootstraps        []BootstrapMethod
+	signature         string
+	source_file       string
+	synthetic         bool
 }
 
+// find_field locates a declared field by name+descriptor.
 pub fn (c &JavaClass) find_field(name string, desc string) ?FieldInfo {
 	for f in c.fields {
 		if f.name == name && f.descriptor == desc {
@@ -137,6 +136,7 @@ pub fn (c &JavaClass) find_field(name string, desc string) ?FieldInfo {
 	return none
 }
 
+// find_method locates a declared method by name+descriptor.
 pub fn (c &JavaClass) find_method(name string, desc string) ?MethodInfo {
 	for m in c.methods {
 		if m.name == name && m.descriptor == desc {
@@ -275,7 +275,11 @@ pub fn parse_class(data []u8) !JavaClass {
 			9, 10, 11 {
 				cls_idx := r.u2()!
 				nat_idx := r.u2()!
-				kind := match tag { 9 { CpKind.field } 10 { CpKind.method } else { CpKind.interface_method } }
+				kind := match tag {
+					9 { CpKind.field }
+					10 { CpKind.method }
+					else { CpKind.interface_method }
+				}
 				c = Constant{ kind: kind, a: u32(cls_idx), b: u32(nat_idx) }
 				if cls_name := try_cp_class(cp, cls_idx) {
 					c.cls = cls_name
@@ -443,7 +447,6 @@ fn deferred_cp_pass(mut cp []Constant) {
 }
 
 fn parse_class_body(mut r Reader, cp []Constant, major u16) !JavaClass {
-
 	_ = major
 	access := r.u2()!
 	this_class := r.u2()!

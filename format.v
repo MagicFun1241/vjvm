@@ -30,6 +30,7 @@ pub fn java_double_str(x f64) string {
 	return java_sci(s)
 }
 
+// java_float_str formats per Float.toString semantics.
 pub fn java_float_str(x f32) string {
 	if math.is_nan(x) {
 		return 'NaN'
@@ -176,7 +177,11 @@ pub fn java_format(fmt string, args0 []JavaValue, conv fn (mut vm Vm, mut ts &Th
 			}
 			a := args[ai]
 			ai++
-			mut s := if conv_c == `S` { conv(mut vm, mut ts, a)!.to_upper() } else { conv(mut vm, mut ts, a)! }
+			mut s := if conv_c == `S` {
+				conv(mut vm, mut ts, a)!.to_upper()
+			} else {
+				conv(mut vm, mut ts, a)!
+			}
 			out << string_to_units(pad_string(s, width, left))
 		} else if conv_c == `d` {
 			if ai >= args.len {
@@ -255,6 +260,7 @@ pub fn java_format(fmt string, args0 []JavaValue, conv fn (mut vm Vm, mut ts &Th
 	return units_to_string(out)
 }
 
+// pad_string pads to width, left-aligning when requested.
 pub fn pad_string(s string, width int, left bool) string {
 	if width <= s.len {
 		return s
@@ -268,7 +274,7 @@ fn pad_num(s string, width int, left bool, zero bool) string {
 		return s
 	}
 	n := width - s.len
-	if zero && !left && s.len > 0 && (s[0] == `-` || s[0] == `+`) {
+	if zero && !left && s != '' && (s[0] == `-` || s[0] == `+`) {
 		return '${s[0..1]}${'0'.repeat(n)}${s[1..]}'
 	}
 	pad := if zero { '0'.repeat(n) } else { ' '.repeat(n) }

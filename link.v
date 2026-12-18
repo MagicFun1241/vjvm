@@ -49,14 +49,15 @@ pub mut:
 	is_interface   bool
 	is_abstract    bool
 	synthetic      bool
-	state       InitState = .not_started
-	init_thread u64
-	err         ?ObjectRef
-	init_lock   &sync.Mutex
-	init_cond   &sync.Cond
-	mirror      ObjectRef
+	state          InitState = .not_started
+	init_thread    u64
+	err            ?ObjectRef
+	init_lock      &sync.Mutex
+	init_cond      &sync.Cond
+	mirror         ObjectRef
 }
 
+// has_default_methods reports whether the class declares default methods.
 pub fn (rc &RuntimeClass) has_default_methods() bool {
 	for m in rc.class.methods {
 		if m.access & acc_static == 0 && m.access & acc_private == 0 && m.access & acc_abstract == 0
@@ -197,18 +198,11 @@ pub fn (mut vm Vm) define_class(name string, data []u8) ! {
 // resolve_method walks the class chain, then interfaces (default methods),
 // then Object. Returns the first exact name+descriptor match.
 pub fn (mut vm Vm) resolve_method(rc &RuntimeClass, name string, desc string) !MethodTarget {
-	mut cur := rc
-	for {
-		if m := cur.methods_by_key['${name}:${desc}'] {
-			return MethodTarget{ rc: cur, m: m }
-		}
-		if s := cur.superc {
-			cur = s
-		} else {
-			break
-		}
+	if mt := vm.resolve_method_in_chain(rc, name, desc) {
+		return mt
 	}
-	// maximally-specific default methods: BFS over interfaces
+	// chain exhausted: maximally-specific default methods, BFS over the
+	// interfaces of the ORIGINAL class
 	mut found := ?MethodTarget(none)
 	mut queue := []&RuntimeClass{}
 	for i in 0 .. rc.interfaces.len {
@@ -244,6 +238,16 @@ pub fn (mut vm Vm) resolve_method(rc &RuntimeClass, name string, desc string) !M
 	return VmError{ kind: .linkage, message: 'method not found: ${rc.name}.${name}${desc}', offset: -1 }
 }
 
+fn (mut vm Vm) resolve_method_in_chain(cur &RuntimeClass, name string, desc string) !MethodTarget {
+	if m := cur.methods_by_key['${name}:${desc}'] {
+		return MethodTarget{ rc: cur, m: m }
+	}
+	if s := cur.superc {
+		return vm.resolve_method_in_chain(s, name, desc)
+	}
+	return VmError{ kind: .linkage, message: 'method not found: ${cur.name}.${name}${desc}', offset: -1 }
+}
+
 // resolve_interface_method per JVMS 5.4.3.4.
 pub fn (mut vm Vm) resolve_interface_method(rc &RuntimeClass, name string, desc string) !MethodTarget {
 	if m := rc.methods_by_key['${name}:${desc}'] {
@@ -272,18 +276,13 @@ pub fn (mut vm Vm) resolve_interface_method(rc &RuntimeClass, name string, desc 
 
 // resolve_static_method finds a static method in the chain.
 pub fn (mut vm Vm) resolve_static_method(rc &RuntimeClass, name string, desc string) !MethodTarget {
-	mut cur := rc
-	for {
-		if m := cur.methods_by_key['${name}:${desc}'] {
-			if m.access & acc_static != 0 {
-				return MethodTarget{ rc: cur, m: m }
-			}
+	if m := rc.methods_by_key['${name}:${desc}'] {
+		if m.access & acc_static != 0 {
+			return MethodTarget{ rc: rc, m: m }
 		}
-		if s := cur.superc {
-			cur = s
-		} else {
-			break
-		}
+	}
+	if s := rc.superc {
+		return vm.resolve_static_method(s, name, desc)
 	}
 	return VmError{ kind: .linkage, message: 'static method not found: ${rc.name}.${name}${desc}', offset: -1 }
 }
@@ -292,36 +291,31 @@ pub fn (mut vm Vm) resolve_static_method(rc &RuntimeClass, name string, desc str
 // superclass chain.
 pub fn (mut vm Vm) resolve_field(rc &RuntimeClass, name string, desc string) !FieldTarget {
 	key := '${name}:${desc}'
-	mut cur := rc
-	for {
-		if slot := cur.field_slot[key] {
-			return FieldTarget{ rc: cur, slot: slot, is_static: false }
+	if slot := rc.field_slot[key] {
+		return FieldTarget{ rc: rc, slot: slot, is_static: false }
+	}
+	if slot := rc.static_slot[key] {
+		return FieldTarget{ rc: rc, slot: slot, is_static: true }
+	}
+	mut queue := []&RuntimeClass{}
+	for i in 0 .. rc.interfaces.len {
+		queue << rc.interfaces[i]
+	}
+	for queue.len > 0 {
+		ifc := queue[0]
+		queue = queue[1..]
+		if slot := ifc.field_slot[key] {
+			return FieldTarget{ rc: ifc, slot: slot, is_static: false }
 		}
-		if slot := cur.static_slot[key] {
-			return FieldTarget{ rc: cur, slot: slot, is_static: true }
+		if slot := ifc.static_slot[key] {
+			return FieldTarget{ rc: ifc, slot: slot, is_static: true }
 		}
-		mut queue := []&RuntimeClass{}
-		for i in 0 .. cur.interfaces.len {
-			queue << cur.interfaces[i]
+		for i in 0 .. ifc.interfaces.len {
+			queue << ifc.interfaces[i]
 		}
-		for queue.len > 0 {
-			ifc := queue[0]
-			queue = queue[1..]
-			if slot := ifc.field_slot[key] {
-				return FieldTarget{ rc: ifc, slot: slot, is_static: false }
-			}
-			if slot := ifc.static_slot[key] {
-				return FieldTarget{ rc: ifc, slot: slot, is_static: true }
-			}
-			for i in 0 .. ifc.interfaces.len {
-				queue << ifc.interfaces[i]
-			}
-		}
-		if s := cur.superc {
-			cur = s
-		} else {
-			break
-		}
+	}
+	if s := rc.superc {
+		return vm.resolve_field(s, name, desc)
 	}
 	return VmError{ kind: .linkage, message: 'field not found: ${rc.name}.${name} ${desc}', offset: -1 }
 }
@@ -332,6 +326,22 @@ pub fn (mut vm Vm) resolve_field(rc &RuntimeClass, name string, desc string) !Fi
 
 // ensure_initialized runs <clinit> on first active use. Java exceptions
 // during init mark the class erroneous and are rethrown to all waiters.
+// ensure_initialized_named resolves the class (all superclasses/interfaces
+// are registered by resolve_class) and delegates — gives callers a mutable
+// binding derived from a map lookup rather than an immutable reference.
+// The lookup lock is released BEFORE delegation: ensure_initialized runs
+// <clinit>, which resolves classes (rlock is not recursive on Windows).
+pub fn (mut vm Vm) ensure_initialized_named(name string, mut ts &ThreadState) ! {
+	vm.classes_sync.rlock()
+	mut rc := vm.classes[name] or {
+		vm.classes_sync.runlock()
+		return VmError{ kind: .linkage, message: 'class not found: ${name}', offset: -1 }
+	}
+	vm.classes_sync.runlock()
+	vm.ensure_initialized(mut rc, mut ts)!
+}
+
+// ensure_initialized runs <clinit> on first active use (JVMS 5.5).
 pub fn (mut vm Vm) ensure_initialized(mut rc &RuntimeClass, mut ts &ThreadState) ! {
 	rc.init_lock.lock()
 	for rc.state == .in_progress && rc.init_thread != ts.id {
@@ -382,14 +392,12 @@ pub fn (mut vm Vm) ensure_initialized(mut rc &RuntimeClass, mut ts &ThreadState)
 fn (mut vm Vm) initialize_class_body(mut rc &RuntimeClass, mut ts &ThreadState) ! {
 	// superclass first
 	if s := rc.superc {
-		mut src := s
-		vm.ensure_initialized(mut src, mut ts)!
+		vm.ensure_initialized_named(s.name, mut ts)!
 	}
 	// superinterfaces declaring default methods
 	for ifc in rc.interfaces {
 		if ifc.has_default_methods() {
-			mut ic := ifc
-			vm.ensure_initialized(mut ic, mut ts)!
+			vm.ensure_initialized_named(ifc.name, mut ts)!
 		}
 	}
 	// ConstantValue statics

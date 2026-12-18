@@ -4,7 +4,21 @@
 import os
 
 const golden_classes = [
-	'Hello', 'Mini', 'Arith', 'Exc', 'T2', 'Oop', 'Recipe', 'Coll', 'Lam', 'RecMain', 'Static', 'ThrMin', 'Thr', 'Probe', 'At',
+	'Hello',
+	'Mini',
+	'Arith',
+	'Exc',
+	'T2',
+	'Oop',
+	'Recipe',
+	'Coll',
+	'Lam',
+	'RecMain',
+	'Static',
+	'ThrMin',
+	'Thr',
+	'Probe',
+	'At',
 ]
 
 struct RunOut {
@@ -13,7 +27,7 @@ struct RunOut {
 }
 
 fn runvjvm(cli string, class_name string) RunOut {
-	r := os.execute("${cli} -cp test/classes ${class_name}")
+	r := os.execute('${cli} -cp test/classes ${class_name}')
 	return RunOut{ out: r.output.replace('\r\n', '\n'), ex: r.exit_code }
 }
 

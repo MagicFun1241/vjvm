@@ -24,6 +24,7 @@ fn java_string_hash(units []u16) i64 {
 	return h
 }
 
+// register_builtins_string registers String/StringBuilder natives.
 pub fn (mut vm Vm) register_builtins_string() ! {
 	vm.register_string_natives()
 	vm.register_stringbuilder_natives()
@@ -493,7 +494,7 @@ fn split_limited(units []u16, sep []u16, limit int) [][]u16 {
 }
 
 fn is_simple_regex(regex string) bool {
-	if regex.len == 0 {
+	if regex == '' {
 		return false
 	}
 	for c in regex.bytes() {
@@ -551,9 +552,14 @@ fn (mut vm Vm) register_stringbuilder_natives() {
 		})
 		// append overloads
 		appends := [
-			'(Z)Ljava/lang/${cls[10..]};', '(C)Ljava/lang/${cls[10..]};', '(I)Ljava/lang/${cls[10..]};',
-			'(J)Ljava/lang/${cls[10..]};', '(F)Ljava/lang/${cls[10..]};', '(D)Ljava/lang/${cls[10..]};',
-			'(Ljava/lang/String;)Ljava/lang/${cls[10..]};', '(Ljava/lang/Object;)Ljava/lang/${cls[10..]};',
+			'(Z)Ljava/lang/${cls[10..]};',
+			'(C)Ljava/lang/${cls[10..]};',
+			'(I)Ljava/lang/${cls[10..]};',
+			'(J)Ljava/lang/${cls[10..]};',
+			'(F)Ljava/lang/${cls[10..]};',
+			'(D)Ljava/lang/${cls[10..]};',
+			'(Ljava/lang/String;)Ljava/lang/${cls[10..]};',
+			'(Ljava/lang/Object;)Ljava/lang/${cls[10..]};',
 			'([C)Ljava/lang/${cls[10..]};',
 		]
 		for d in appends {
@@ -788,7 +794,7 @@ fn java_regex_replace_n(s string, regex string, repl string, maxn int) string {
 
 struct RegexNode {
 pub mut:
-	atom  u8    // 0 = any, 1 = literal, 2 = class, 3 = digit, 4 = word, 5 = space
+	atom  u8 // 0 = any, 1 = literal, 2 = class, 3 = digit, 4 = word, 5 = space
 	ch    u8
 	class []u8
 	min   int
@@ -818,7 +824,12 @@ fn java_regex_compile(regex string) ![]RegexNode {
 			}
 			i++
 			e := b[i]
-			atom.atom = match e { `d` { 3 } `w` { 4 } `s` { 5 } else { 1 } }
+			atom.atom = match e {
+				`d` { 3 }
+				`w` { 4 }
+				`s` { 5 }
+				else { 1 }
+			}
 			atom.ch = e
 			i++
 		} else if c == `.` {
@@ -907,7 +918,9 @@ fn regex_atom_match(n &RegexNode, c u8) bool {
 			return if n.ch == 1 { !in_set } else { in_set }
 		}
 		3 { return c >= `0` && c <= `9` }
-		4 { return (c >= `a` && c <= `z`) || (c >= `A` && c <= `Z`) || (c >= `0` && c <= `9`) || c == `_` }
+		4 {
+			return (c >= `a` && c <= `z`) || (c >= `A` && c <= `Z`) || (c >= `0` && c <= `9`) || c == `_`
+		}
 		5 { return c == ` ` || c == `\t` || c == `\n` || c == `\r` }
 		else { return false }
 	}
@@ -962,4 +975,3 @@ fn regex_match_nodes(nodes []RegexNode, sb []u8, pos int, ni int) int {
 	}
 	return -1
 }
-

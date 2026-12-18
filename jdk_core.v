@@ -14,11 +14,11 @@ import time
 // --------------------------------------------------------------------------
 
 struct SynthSpec {
-	name       string
-	super_c    string
-	ifaces     []string
-	fields     []FieldInfo
-	is_iface   bool
+	name     string
+	super_c  string
+	ifaces   []string
+	fields   []FieldInfo
+	is_iface bool
 }
 
 fn synth_specs() []SynthSpec {
@@ -71,10 +71,12 @@ fn synth_specs() []SynthSpec {
 		iface('java/util/function/BiPredicate', []),
 		iface('java/util/function/BooleanSupplier', []),
 		cls('java/lang/Object', ''),
-		cls_with('java/lang/String', 'java/lang/Object', [f('value', '[C')], ['java/lang/CharSequence', 'java/lang/Comparable', 'java/io/Serializable']),
+		cls_with('java/lang/String', 'java/lang/Object', [f('value', '[C')], ['java/lang/CharSequence',
+			'java/lang/Comparable', 'java/io/Serializable']),
 		cls('java/lang/StringBuilder', 'java/lang/Object'),
 		cls('java/lang/StringBuffer', 'java/lang/Object'),
-		cls_with('java/lang/Throwable', 'java/lang/Object', [f('detailMessage', 'Ljava/lang/String;'), f('cause', 'Ljava/lang/Throwable;')], []),
+		cls_with('java/lang/Throwable', 'java/lang/Object', [f('detailMessage', 'Ljava/lang/String;'),
+			f('cause', 'Ljava/lang/Throwable;')], []),
 		cls('java/lang/Exception', 'java/lang/Throwable'),
 		cls('java/lang/Error', 'java/lang/Throwable'),
 		cls('java/lang/RuntimeException', 'java/lang/Exception'),
@@ -107,7 +109,8 @@ fn synth_specs() []SynthSpec {
 		cls('java/lang/AssertionError', 'java/lang/Error'),
 		cls('java/lang/InstantiationError', 'java/lang/LinkageError'),
 		cls('java/lang/LinkageError', 'java/lang/Error'),
-		cls_with('java/lang/Enum', 'java/lang/Object', [f('name', 'Ljava/lang/String;'), f('ordinal', 'I')], ['java/lang/Comparable', 'java/io/Serializable']),
+		cls_with('java/lang/Enum', 'java/lang/Object', [f('name', 'Ljava/lang/String;'),
+			f('ordinal', 'I')], ['java/lang/Comparable', 'java/io/Serializable']),
 		cls_with('java/lang/Number', 'java/lang/Object', [], []),
 		cls_with('java/lang/Integer', 'java/lang/Number', [f('value', 'I')], ['java/lang/Comparable']),
 		cls_with('java/lang/Long', 'java/lang/Number', [f('value', 'J')], ['java/lang/Comparable']),
@@ -119,19 +122,22 @@ fn synth_specs() []SynthSpec {
 		cls_with('java/lang/Character', 'java/lang/Number', [f('value', 'C')], ['java/lang/Comparable']),
 		cls_with('java/lang/Math', 'java/lang/Object', [], []),
 		cls_with('java/lang/StrictMath', 'java/lang/Object', [], []),
-		cls_with('java/lang/System', 'java/lang/Object', [sf('out', 'Ljava/io/PrintStream;'), sf('err', 'Ljava/io/PrintStream;'), sf('in', 'Ljava/io/InputStream;')], []),
+		cls_with('java/lang/System', 'java/lang/Object', [sf('out', 'Ljava/io/PrintStream;'),
+			sf('err', 'Ljava/io/PrintStream;'), sf('in', 'Ljava/io/InputStream;')], []),
 		cls_with('java/io/PrintStream', 'java/lang/Object', [], []),
 		cls_with('java/io/InputStream', 'java/lang/Object', [], []),
 		cls_with('java/lang/Thread', 'java/lang/Object', [f('name', 'Ljava/lang/String;')], ['java/lang/Runnable']),
 		cls_with('java/util/Objects', 'java/lang/Object', [], []),
-		cls_with('java/util/ArrayList', 'java/lang/Object', [], ['java/util/List', 'java/lang/Cloneable', 'java/io/Serializable']),
+		cls_with('java/util/ArrayList', 'java/lang/Object', [], ['java/util/List', 'java/lang/Cloneable',
+			'java/io/Serializable']),
 		cls_with('java/util/HashMap', 'java/lang/Object', [], ['java/util/Map']),
 		cls_with('java/util/HashSet', 'java/lang/Object', [], ['java/util/Set']),
 		cls_with('java/util/LinkedHashMap', 'java/util/HashMap', [], ['java/util/Map']),
 		cls_with('java/util/LinkedHashSet', 'java/util/HashSet', [], ['java/util/Set']),
 		cls_with('java/util/Arrays', 'java/lang/Object', [], []),
 		cls_with('java/util/Collections', 'java/lang/Object', [], []),
-		cls_with('java/util/Locale', 'java/lang/Object', [sf('ROOT', 'Ljava/util/Locale;'), sf('ENGLISH', 'Ljava/util/Locale;'), sf('US', 'Ljava/util/Locale;')], []),
+		cls_with('java/util/Locale', 'java/lang/Object', [sf('ROOT', 'Ljava/util/Locale;'),
+			sf('ENGLISH', 'Ljava/util/Locale;'), sf('US', 'Ljava/util/Locale;')], []),
 		cls('java/lang/invoke/MethodHandles', 'java/lang/Object'),
 		cls('java/lang/invoke/MethodHandles$Lookup', 'java/lang/Object'),
 		cls('java/lang/invoke/MethodType', 'java/lang/Object'),
@@ -256,6 +262,7 @@ pub fn (mut vm Vm) unbox(r ObjectRef) !JavaValue {
 // Value-to-Java-string and hash helpers (shared with indy + collections)
 // --------------------------------------------------------------------------
 
+// java_tostring_value calls toString() and returns the V string.
 pub fn (mut vm Vm) java_tostring_value(r ObjectRef, mut ts &ThreadState) !string {
 	o := vm.heap(r)!
 	if o.kind == .string {
@@ -273,6 +280,7 @@ pub fn (mut vm Vm) java_tostring_value(r ObjectRef, mut ts &ThreadState) !string
 	return vm.string_of_ref(r2.ref)
 }
 
+// java_hash_value computes Objects.hashCode semantics per descriptor.
 pub fn (mut vm Vm) java_hash_value(desc string, v JavaValue, mut ts &ThreadState) !i64 {
 	if v.kind == .reference {
 		if is_null(v) {
@@ -292,6 +300,7 @@ pub fn (mut vm Vm) java_hash_value(desc string, v JavaValue, mut ts &ThreadState
 	}
 }
 
+// component_equals implements Objects.equals semantics per descriptor.
 pub fn (mut vm Vm) component_equals(desc string, a JavaValue, b JavaValue, mut ts &ThreadState) !bool {
 	if a.kind == .reference {
 		if a.ref.id == 0 && b.ref.id == 0 {
@@ -478,7 +487,8 @@ fn (mut vm Vm) register_class_natives() {
 }
 
 fn (mut vm Vm) register_throwable_natives() {
-	throw_init_descs := ['()V', '(Ljava/lang/String;)V', '(Ljava/lang/String;Ljava/lang/Throwable;)V', '(Ljava/lang/Throwable;)V']
+	throw_init_descs := ['()V', '(Ljava/lang/String;)V', '(Ljava/lang/String;Ljava/lang/Throwable;)V',
+		'(Ljava/lang/Throwable;)V']
 	for d in throw_init_descs {
 		vm.reg('java/lang/Throwable', '<init>', d, fn (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
 			rc := vm.resolve_class('java/lang/Throwable')!
@@ -580,7 +590,8 @@ fn math_fn_2(name string, a f64, b f64) f64 {
 }
 
 fn (mut vm Vm) register_math_natives() {
-	ones := ['sqrt', 'cbrt', 'exp', 'log', 'log10', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh', 'floor', 'ceil']
+	ones := ['sqrt', 'cbrt', 'exp', 'log', 'log10', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan',
+		'sinh', 'cosh', 'tanh', 'floor', 'ceil']
 	for name in ones {
 		nm := name
 		desc := '(D)D'
@@ -622,10 +633,18 @@ fn (mut vm Vm) register_math_natives() {
 	for name in mm {
 		is_max := name == 'max'
 		vm.reg('java/lang/Math', name, '(II)I', fn [is_max] (mut _vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
-			return int_value_i64(if is_max { if args[0].i >= args[1].i { args[0].i } else { args[1].i } } else { if args[0].i <= args[1].i { args[0].i } else { args[1].i } })
+			return int_value_i64(if is_max {
+				if args[0].i >= args[1].i { args[0].i } else { args[1].i }
+			} else {
+				if args[0].i <= args[1].i { args[0].i } else { args[1].i }
+			})
 		})
 		vm.reg('java/lang/Math', name, '(JJ)J', fn [is_max] (mut _vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
-			return long_value(if is_max { if args[0].i >= args[1].i { args[0].i } else { args[1].i } } else { if args[0].i <= args[1].i { args[0].i } else { args[1].i } })
+			return long_value(if is_max {
+				if args[0].i >= args[1].i { args[0].i } else { args[1].i }
+			} else {
+				if args[0].i <= args[1].i { args[0].i } else { args[1].i }
+			})
 		})
 		vm.reg('java/lang/Math', name, '(DD)D', fn [is_max] (mut _vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
 			a := args[0].f
@@ -638,7 +657,11 @@ fn (mut vm Vm) register_math_natives() {
 		vm.reg('java/lang/Math', name, '(FF)F', fn [is_max] (mut _vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
 			a := f32(args[0].f)
 			b := f32(args[1].f)
-			return float_value(if is_max { if a >= b { a } else { b } } else { if a <= b { a } else { b } })
+			return float_value(if is_max {
+				if a >= b { a } else { b }
+			} else {
+				if a <= b { a } else { b }
+			})
 		})
 	}
 	vm.reg('java/lang/Math', 'round', '(D)J', fn (mut vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
@@ -699,8 +722,8 @@ fn (mut vm Vm) java_random() f64 {
 // Wrappers
 // --------------------------------------------------------------------------
 
-fn java_parse_int_checked(mut vm Vm, mut ts &ThreadState, s string, radix int, bits int, wrapper string) !i64 {
-	if s.len == 0 {
+fn java_parse_int_checked(mut vm Vm, mut ts &ThreadState, s string, radix int, bits int) !i64 {
+	if s == '' {
 		return vm.throw_java(mut ts, 'java/lang/NumberFormatException', 'For input string: "${s}"')
 	}
 	v := strconv.parse_int(s, radix, bits) or {
@@ -733,14 +756,14 @@ fn (mut vm Vm) register_wrapper_natives() ! {
 			return reference_value(ref)
 		})
 		wcls := spec.cls
-			wprim := spec.value_desc
+		wprim := spec.value_desc
 		vm.reg(spec.cls, spec.unbox, '()${spec.prim}', fn [wcls, wprim] (mut vm Vm, mut ctx NativeContext, _args []JavaValue) !JavaValue {
 			rc := vm.resolve_class(wcls)!
 			return vm.inst_slot(rc, ctx.receiver, 'value:${wprim}')!
 		})
 		wcls2 := spec.cls
-			wprim2 := spec.value_desc
-			wpd := spec.prim
+		wprim2 := spec.value_desc
+		wpd := spec.prim
 		vm.reg(spec.cls, 'toString', '()Ljava/lang/String;', fn [wcls2, wprim2, wpd] (mut vm Vm, mut ctx NativeContext, _args []JavaValue) !JavaValue {
 			rc := vm.resolve_class(wcls2)!
 			v := vm.inst_slot(rc, ctx.receiver, 'value:${wprim2}')!
@@ -755,12 +778,12 @@ fn (mut vm Vm) register_wrapper_natives() ! {
 	// Integer specific
 	vm.reg('java/lang/Integer', 'parseInt', '(Ljava/lang/String;)I', fn (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
 		s := vm.string_of_ref(args[0].ref)!
-		v := java_parse_int_checked(mut vm, mut ctx.thread, s, 10, 32, 'Integer')!
+		v := java_parse_int_checked(mut vm, mut ctx.thread, s, 10, 32)!
 		return int_value_i64(v)
 	})
 	vm.reg('java/lang/Integer', 'parseInt', '(Ljava/lang/String;I)I', fn (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
 		s := vm.string_of_ref(args[0].ref)!
-		v := java_parse_int_checked(mut vm, mut ctx.thread, s, int(args[1].i), 32, 'Integer')!
+		v := java_parse_int_checked(mut vm, mut ctx.thread, s, int(args[1].i), 32)!
 		return int_value_i64(v)
 	})
 	vm.reg('java/lang/Integer', 'toString', '(I)Ljava/lang/String;', fn (mut vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
@@ -783,13 +806,25 @@ fn (mut vm Vm) register_wrapper_natives() ! {
 		return reference_value(vm.alloc_string_uninterned(string_to_units(s))!)
 	})
 	vm.reg('java/lang/Integer', 'compare', '(II)I', fn (mut vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
-		return int_value_i64(if args[0].i < args[1].i { -1 } else if args[0].i > args[1].i { 1 } else { 0 })
+		return int_value_i64(if args[0].i < args[1].i {
+			-1
+		} else if args[0].i > args[1].i {
+			1
+		} else {
+			0
+		})
 	})
 	vm.reg('java/lang/Integer', 'compareTo', '(Ljava/lang/Object;)I', fn (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
 		rc := vm.resolve_class('java/lang/Integer')!
 		a := vm.inst_slot(rc, ctx.receiver, 'value:I')!
 		b := vm.inst_slot(rc, args[0].ref, 'value:I')!
-		return int_value_i64(if a.i < b.i { -1 } else if a.i > b.i { 1 } else { 0 })
+		return int_value_i64(if a.i < b.i {
+			-1
+		} else if a.i > b.i {
+			1
+		} else {
+			0
+		})
 	})
 	vm.reg('java/lang/Integer', 'max', '(II)I', fn (mut vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
 		return int_value_i64(if args[0].i >= args[1].i { args[0].i } else { args[1].i })
@@ -890,7 +925,11 @@ fn register_int_bitops(mut vm Vm) {
 	})
 	vm.reg('java/lang/Integer', 'highestOneBit', '(I)I', fn (mut vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
 		x := u32(args[0].i)
-		return int_value_i64(jint(i64(if x == 0 { 0 } else { u32(1) << (31 - mbits.leading_zeros_32(x)) })))
+		return int_value_i64(jint(i64(if x == 0 {
+			0
+		} else {
+			u32(1) << (31 - mbits.leading_zeros_32(x))
+		})))
 	})
 	vm.reg('java/lang/Integer', 'lowestOneBit', '(I)I', fn (mut vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
 		return int_value_i64(jint(args[0].i & (-args[0].i)))
@@ -900,19 +939,25 @@ fn register_int_bitops(mut vm Vm) {
 fn register_long_natives(mut vm Vm) {
 	vm.reg('java/lang/Long', 'parseLong', '(Ljava/lang/String;)J', fn (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
 		s := vm.string_of_ref(args[0].ref)!
-		v := java_parse_int_checked(mut vm, mut ctx.thread, s, 10, 64, 'Long')!
+		v := java_parse_int_checked(mut vm, mut ctx.thread, s, 10, 64)!
 		return long_value(v)
 	})
 	vm.reg('java/lang/Long', 'parseLong', '(Ljava/lang/String;I)J', fn (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
 		s := vm.string_of_ref(args[0].ref)!
-		v := java_parse_int_checked(mut vm, mut ctx.thread, s, int(args[1].i), 64, 'Long')!
+		v := java_parse_int_checked(mut vm, mut ctx.thread, s, int(args[1].i), 64)!
 		return long_value(v)
 	})
 	vm.reg('java/lang/Long', 'toString', '(J)Ljava/lang/String;', fn (mut vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
 		return reference_value(vm.alloc_string_uninterned(string_to_units(args[0].i.str()))!)
 	})
 	vm.reg('java/lang/Long', 'compare', '(JJ)I', fn (mut vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
-		return int_value_i64(if args[0].i < args[1].i { -1 } else if args[0].i > args[1].i { 1 } else { 0 })
+		return int_value_i64(if args[0].i < args[1].i {
+			-1
+		} else if args[0].i > args[1].i {
+			1
+		} else {
+			0
+		})
 	})
 	vm.reg('java/lang/Long', 'bitCount', '(J)I', fn (mut vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
 		return int_value(mbits.ones_count_64(u64(args[0].i)))
@@ -938,7 +983,13 @@ fn register_double_natives(mut vm Vm) {
 	vm.reg('java/lang/Double', 'compare', '(DD)I', fn (mut vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
 		ba := math.f64_bits(args[0].f)
 		bb := math.f64_bits(args[1].f)
-		return int_value_i64(if ba < bb { -1 } else if ba > bb { 1 } else { 0 })
+		return int_value_i64(if ba < bb {
+			-1
+		} else if ba > bb {
+			1
+		} else {
+			0
+		})
 	})
 	vm.reg('java/lang/Double', 'doubleToLongBits', '(D)J', fn (mut vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
 		return long_value(i64(math.f64_bits(args[0].f)))
@@ -992,7 +1043,11 @@ fn register_boolean_natives(mut vm Vm) {
 		return alloc_box(mut vm, 'java/lang/Boolean', args[0])
 	})
 	vm.reg('java/lang/Boolean', 'toString', '(Z)Ljava/lang/String;', fn (mut vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
-		return reference_value(vm.alloc_string_uninterned(string_to_units(if args[0].i != 0 { 'true' } else { 'false' }))!)
+		return reference_value(vm.alloc_string_uninterned(string_to_units(if args[0].i != 0 {
+			'true'
+		} else {
+			'false'
+		}))!)
 	})
 }
 
@@ -1041,7 +1096,15 @@ fn register_character_natives(mut vm Vm) {
 	vm.reg('java/lang/Character', 'digit', '(CI)I', fn (mut vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
 		c := args[0].i
 		radix := args[1].i
-		v := if c >= `0` && c <= `9` { c - `0` } else if c >= `a` && c <= `z` { c - `a` + 10 } else if c >= `A` && c <= `Z` { c - `A` + 10 } else { -1 }
+		v := if c >= `0` && c <= `9` {
+			c - `0`
+		} else if c >= `a` && c <= `z` {
+			c - `a` + 10
+		} else if c >= `A` && c <= `Z` {
+			c - `A` + 10
+		} else {
+			-1
+		}
 		if v < 0 || v >= radix {
 			return int_value(-1)
 		}
@@ -1085,12 +1148,12 @@ fn java_parse_double(mut vm Vm, mut ts &ThreadState, s string) !f64 {
 fn register_parse_helpers(mut vm Vm) {
 	vm.reg('java/lang/Short', 'parseShort', '(Ljava/lang/String;)S', fn (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
 		s := vm.string_of_ref(args[0].ref)!
-		v := java_parse_int_checked(mut vm, mut ctx.thread, s, 10, 16, 'Short')!
+		v := java_parse_int_checked(mut vm, mut ctx.thread, s, 10, 16)!
 		return short_value(i16(v))
 	})
 	vm.reg('java/lang/Byte', 'parseByte', '(Ljava/lang/String;)B', fn (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
 		s := vm.string_of_ref(args[0].ref)!
-		v := java_parse_int_checked(mut vm, mut ctx.thread, s, 10, 8, 'Byte')!
+		v := java_parse_int_checked(mut vm, mut ctx.thread, s, 10, 8)!
 		return byte_value(i8(v))
 	})
 }
@@ -1151,7 +1214,8 @@ fn vm_print_line(mut vm Vm, mut ctx NativeContext, args []JavaValue, newline boo
 
 fn register_printstream(mut vm Vm) {
 	// println/print overloads route through one formatter
-	print_descs := ['()V', '(Ljava/lang/String;)V', '(I)V', '(J)V', '(Z)V', '(C)V', '(F)V', '(D)V', '([C)V', '(Ljava/lang/Object;)V']
+	print_descs := ['()V', '(Ljava/lang/String;)V', '(I)V', '(J)V', '(Z)V', '(C)V', '(F)V', '(D)V',
+		'([C)V', '(Ljava/lang/Object;)V']
 	for d in print_descs {
 		dd := d
 		vm.reg('java/io/PrintStream', 'println', dd, fn [dd] (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
@@ -1202,7 +1266,8 @@ fn print_arg_string(vm &Vm, ctx &NativeContext, v JavaValue) !string {
 			return units_to_string(o.units)
 		}
 		if o.kind == .array {
-			return vm.array_to_string(v.ref)!
+			// arrays have no toString override in Java — Object.toString form
+			return '${o.class_name.replace('/', '.')}@${jint(v.ref.id):x}'
 		}
 		return vm.java_tostring_value(v.ref, mut ctx.thread)!
 	}
@@ -1214,38 +1279,6 @@ fn print_arg_string(vm &Vm, ctx &NativeContext, v JavaValue) !string {
 		.double { return java_double_str(v.f) }
 		else { return '' }
 	}
-}
-
-pub fn (mut vm Vm) array_to_string(r ObjectRef) !string {
-	o := vm.heap(r)!
-	elem_desc := o.elem_desc
-	mut units := []u16{}
-	units << string_to_units('[')
-	for i, v in o.arr {
-		if i > 0 {
-			units << string_to_units(', ')
-		}
-		if is_null(v) {
-			units << string_to_units('null')
-		} else if v.kind == .reference {
-			eo := vm.heap(v.ref)!
-			if eo.kind == .array {
-				units << string_to_units(array_desc_name(eo.class_name, elem_desc))
-			} else if eo.kind == .string {
-				units << string_to_units('"${units_to_string(eo.units)}"')
-			} else {
-				units << string_to_units(eo.class_name)
-			}
-		} else {
-			units << string_to_units(wrapper_value_string(elem_desc, v))
-		}
-	}
-	units << string_to_units(']')
-	return units_to_string(units)
-}
-
-fn array_desc_name(cls string, _elem string) string {
-	return cls
 }
 
 // system_arraycopy with overlap handling and type checks.
@@ -1284,7 +1317,9 @@ fn (mut vm Vm) register_thread_natives() ! {
 	vm.reg('java/lang/Thread', 'currentThread', '()Ljava/lang/Thread;', fn (mut vm Vm, mut ctx NativeContext, _args []JavaValue) !JavaValue {
 		return reference_value(ctx.thread.thread_ref)
 	})
-	thread_init_descs := ['()V', '(Ljava/lang/Runnable;)V', '(Ljava/lang/Runnable;Ljava/lang/String;)V', '(Ljava/lang/String;)V', '(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;)V', '(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;Ljava/lang/String;J)V']
+	thread_init_descs := ['()V', '(Ljava/lang/Runnable;)V', '(Ljava/lang/Runnable;Ljava/lang/String;)V',
+		'(Ljava/lang/String;)V', '(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;)V',
+		'(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;Ljava/lang/String;J)V']
 	for d in thread_init_descs {
 		vm.reg('java/lang/Thread', '<init>', d, fn (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
 			mut ts := ?&ThreadState(none)
@@ -1425,7 +1460,13 @@ fn (mut vm Vm) register_enum_natives() {
 		rc := vm.resolve_class('java/lang/Enum')!
 		a := vm.inst_slot(rc, ctx.receiver, 'ordinal:I') or { int_value(0) }
 		b := vm.inst_slot(rc, args[0].ref, 'ordinal:I') or { int_value(0) }
-		return int_value_i64(if a.i < b.i { -1 } else if a.i > b.i { 1 } else { 0 })
+		return int_value_i64(if a.i < b.i {
+			-1
+		} else if a.i > b.i {
+			1
+		} else {
+			0
+		})
 	})
 	vm.reg('java/lang/Enum', 'equals', '(Ljava/lang/Object;)Z', fn (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
 		return bool_value(args[0].ref.id == ctx.receiver.id)

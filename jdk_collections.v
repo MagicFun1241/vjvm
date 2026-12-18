@@ -125,7 +125,10 @@ fn (mut vm Vm) jlist_of(r ObjectRef) ![]JavaValue {
 // --------------------------------------------------------------------------
 
 pub fn (mut vm Vm) register_builtins_collections() ! {
-	vm.add_synth('java/util/HashMap$Node', 'java/lang/Object', [SynthField{ name: 'key', desc: 'Ljava/lang/Object;' }, SynthField{ name: 'value', desc: 'Ljava/lang/Object;' }])
+	vm.add_synth('java/util/HashMap$Node', 'java/lang/Object', [
+		SynthField{ name: 'key', desc: 'Ljava/lang/Object;' },
+		SynthField{ name: 'value', desc: 'Ljava/lang/Object;' },
+	])
 	vm.add_synth('java/util/ArrayList$Itr', 'java/lang/Object', [])
 	vm.add_synth('java/util/HashSet$Itr', 'java/lang/Object', [])
 	vm.add_synth('java/util/HashMap$ValueItr', 'java/lang/Object', [])
@@ -145,6 +148,7 @@ pub struct SynthField {
 	desc string
 }
 
+// add_synth registers an extra synthesized JDK class at runtime.
 pub fn (mut vm Vm) add_synth(name string, super_c string, fields []SynthField) {
 	if name in vm.synth_classes {
 		return
@@ -595,7 +599,8 @@ fn (mut vm Vm) register_hashset_natives() {
 // --------------------------------------------------------------------------
 
 fn (mut vm Vm) register_iterator_natives() {
-	for cls in ['java/util/ArrayList$Itr', 'java/util/HashSet$Itr', 'java/util/HashMap$ValueItr', 'java/util/HashMap$KeyItr'] {
+	for cls in ['java/util/ArrayList$Itr', 'java/util/HashSet$Itr', 'java/util/HashMap$ValueItr',
+		'java/util/HashMap$KeyItr'] {
 		c := cls
 		vm.reg(c, 'hasNext', '()Z', fn (mut vm Vm, mut ctx NativeContext, _args []JavaValue) !JavaValue {
 			mut st := vm.iter_state(ctx.receiver)!
@@ -685,10 +690,7 @@ fn (mut vm Vm) register_arrays_natives() ! {
 	descs := ['([I)', '([J)', '([Z)', '([C)', '([F)', '([D)', '([B)', '([S)', '([Ljava/lang/Object;)']
 	for d in descs {
 		dd := d
-		vm.reg('java/util/Arrays', 'toString', '${dd}Ljava/lang/String;', fn [dd] (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
-			$if debug_arr ? {
-				eprintln('Arrays.toString ${dd} args=${args.len} kind=${args[0].kind} id=${args[0].ref.id}')
-			}
+		vm.reg('java/util/Arrays', 'toString', '${dd}Ljava/lang/String;', fn (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
 			if is_null(args[0]) {
 				return vm.new_java_string_pub(string_to_units('null'))!
 			}
@@ -923,7 +925,10 @@ fn (mut vm Vm) merge_sort_values(arr []JavaValue, comparator_id u64, mut ts &Thr
 fn (mut vm Vm) values_le(a JavaValue, b JavaValue, comparator_id u64, mut ts &ThreadState) !bool {
 	if comparator_id != 0 {
 		o := vm.heap_by_id(comparator_id)!
-		r := vm.invoke_virtual_dispatch(ObjectRef{ id: comparator_id }, o.class_name, 'compare', '(Ljava/lang/Object;Ljava/lang/Object;)I', [a, b], mut ts)!
+		r := vm.invoke_virtual_dispatch(ObjectRef{ id: comparator_id }, o.class_name, 'compare', '(Ljava/lang/Object;Ljava/lang/Object;)I', [
+			a,
+			b,
+		], mut ts)!
 		return r.i <= 0
 	}
 	oa := vm.heap(a.ref)!

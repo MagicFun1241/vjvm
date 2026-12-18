@@ -7,19 +7,18 @@ import math
 // there). Java exceptions flow through vm.throw_in_frame; non-Java errors
 // propagate to the embedder.
 
-const (
-	newarray_kinds = [
-		ValueKind.boolean, // 4 T_BOOLEAN
-		ValueKind.char, // 5 T_CHAR
-		ValueKind.float, // 6 T_FLOAT
-		ValueKind.double, // 7 T_DOUBLE
-		ValueKind.byte, // 8 T_BYTE
-		ValueKind.short, // 9 T_SHORT
-		ValueKind.int, // 10 T_INT
-		ValueKind.long, // 11 T_LONG
-	]
-	newarray_descs = ['Z', 'C', 'F', 'D', 'B', 'S', 'I', 'J']
-)
+const newarray_kinds = [
+	ValueKind.boolean, // 4 T_BOOLEAN
+	ValueKind.char, // 5 T_CHAR
+	ValueKind.float, // 6 T_FLOAT
+	ValueKind.double, // 7 T_DOUBLE
+	ValueKind.byte, // 8 T_BYTE
+	ValueKind.short, // 9 T_SHORT
+	ValueKind.int, // 10 T_INT
+	ValueKind.long, // 11 T_LONG
+]!
+
+const newarray_descs = ['Z', 'C', 'F', 'D', 'B', 'S', 'I', 'J']!
 
 @[inline]
 fn (mut f Frame) push_val(v JavaValue) {
@@ -71,7 +70,7 @@ fn (mut vm Vm) pop_args(mut f Frame, kinds []ValueKind) ![]JavaValue {
 }
 
 // resolve_ldc implements ldc/ldc_w/ldc2_w constant resolution.
-fn (mut vm Vm) resolve_ldc(jc JavaClass, idx u16, mut ts &ThreadState) !JavaValue {
+fn (mut vm Vm) resolve_ldc(jc JavaClass, idx u16) !JavaValue {
 	if int(idx) >= jc.constants.len {
 		return VmError{ kind: .format, message: 'ldc index out of range', offset: -1 }
 	}
@@ -83,14 +82,14 @@ fn (mut vm Vm) resolve_ldc(jc JavaClass, idx u16, mut ts &ThreadState) !JavaValu
 		.double { return double_value(c.f) }
 		.string { return reference_value(vm.intern_units(c.units)!) }
 		.class { return reference_value(vm.class_mirror(c.s)!) }
-		.dynamic { return vm.resolve_condy(jc, c, ts) }
+		.dynamic { return vm.resolve_condy(jc, c) }
 		else {
 			return VmError{ kind: .unsupported, message: 'ldc of constant kind ${c.kind} (index ${idx}) is not supported', offset: -1 }
 		}
 	}
 }
 
-fn (mut vm Vm) resolve_condy(jc JavaClass, c Constant, ts &ThreadState) !JavaValue {
+fn (mut vm Vm) resolve_condy(jc JavaClass, c Constant) !JavaValue {
 	// CONSTANT_Dynamic: resolve through its bootstrap method. Support only
 	// ConstantBootstraps.nullConstant (the one javac emits for harmless ldc).
 	if int(c.a) >= jc.bootstraps.len {
@@ -188,12 +187,12 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 			} // sipush
 			0x12 {
 				idx := f.r8()!
-				v := vm.resolve_ldc(f.rc.class, u16(idx), mut ts)!
+				v := vm.resolve_ldc(f.rc.class, u16(idx))!
 				f.push_val(v)
 			}
 			0x13, 0x14 { // ldc_w / ldc2_w
 				idx := f.r16()!
-				v := vm.resolve_ldc(f.rc.class, idx, mut ts)!
+				v := vm.resolve_ldc(f.rc.class, idx)!
 				f.push_val(v)
 			}
 			0x15 { // iload
@@ -279,7 +278,11 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 					0x51 { o.arr[int(idx.i)] = float_value(f32(v.f)) } // fastore
 					0x52 { o.arr[int(idx.i)] = double_value(v.f) } // dastore
 					0x53 { // aastore
-						store_target := if o.elem_desc[0] == `L` { descriptor_internal_name(o.elem_desc) } else { o.elem_desc }
+						store_target := if o.elem_desc[0] == `L` {
+							descriptor_internal_name(o.elem_desc)
+						} else {
+							o.elem_desc
+						}
 						if !is_null(v) && !vm.ref_is_instance(v.ref, store_target)! {
 							e := vm.throw_java(mut ts, 'java/lang/ArrayStoreException', '${vm.class_name_of(v.ref)} stored into ${o.elem_desc} array')
 							if vm.throw_in_frame(mut f, e, mut ts)! {
@@ -631,7 +634,13 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 			0x94 { // lcmp
 				b := f.pop_cat2()!
 				a := f.pop_cat2()!
-				r := if a.i < b.i { -1 } else if a.i > b.i { 1 } else { 0 }
+				r := if a.i < b.i {
+					-1
+				} else if a.i > b.i {
+					1
+				} else {
+					0
+				}
 				f.push_cat1(int_value(r))
 			}
 			0x95, 0x96 { // fcmpl / fcmpg
@@ -1144,6 +1153,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 	}
 	return VmError{ kind: .verification, message: 'unreachable frame exit', offset: f.at }
 }
+
 fn icmp(op u8, v i64) bool {
 	return match op {
 		0x99, 0x9f { v == 0 }

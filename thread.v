@@ -203,7 +203,7 @@ pub fn (mut vm Vm) thread_start(mut ts &ThreadState) ! {
 		return vm.throw_java(mut ts, 'java/lang/IllegalThreadStateException', 'thread already started')
 	}
 	ts.started = true
-	$if debug_threads ? {
+	$if debug_vm ? {
 		eprintln('thread_start: spawning ${ts.id} runnable=${ts.runnable.id}')
 	}
 	// spawn with immutable captures only (by value) — mutable captures of a
@@ -213,7 +213,7 @@ pub fn (mut vm Vm) thread_start(mut ts &ThreadState) ! {
 	spawn fn [the_vm, tid] () {
 		thread_entry(the_vm, tid)
 	}()
-	$if debug_threads ? {
+	$if debug_vm ? {
 		eprintln('thread_start: spawned ${tid}')
 	}
 }
@@ -222,16 +222,16 @@ pub fn (mut vm Vm) thread_start(mut ts &ThreadState) ! {
 // pointer is heap-stable and V allows mut-method calls through immutable
 // bindings of heap objects.
 fn thread_entry(vmp &Vm, tsid u64) bool {
-	$if debug_threads ? {
+	$if debug_vm ? {
 		eprintln('thread ${tsid} entered')
 	}
 	vmp.run_thread_body_by_id(tsid) or {
-		$if debug_threads ? {
+		$if debug_vm ? {
 			eprintln('thread ${tsid} body error: ${err}')
 		}
 		vm_print_uncaught_by_id(vmp, tsid, err)
 	}
-	$if debug_threads ? {
+	$if debug_vm ? {
 		eprintln('thread ${tsid} body done')
 	}
 	vmp.finish_thread(tsid)
@@ -277,7 +277,7 @@ fn (mut vm Vm) run_thread_body(mut ts &ThreadState) ! {
 	target := if ts.runnable.id != 0 { ts.runnable } else { ts.thread_ref }
 	o := vm.heap(target)!
 	cls := o.class_name
-	$if debug_threads ? {
+	$if debug_vm ? {
 		eprintln('thread ${ts.id} running ${cls}.run')
 	}
 	if o.lambda != none {
@@ -287,7 +287,7 @@ fn (mut vm Vm) run_thread_body(mut ts &ThreadState) ! {
 	} else {
 		vm.invoke_instance_by_name(cls, 'run', '()V', target, [], mut ts)!
 	}
-	$if debug_threads ? {
+	$if debug_vm ? {
 		eprintln('thread ${ts.id} run returned')
 	}
 }
@@ -358,6 +358,7 @@ pub fn (mut vm Vm) thread_state_of(r ObjectRef) ?&ThreadState {
 	return vm.thread_by_ref[r.id] or { none }
 }
 
+// print_uncaught reports an uncaught Java exception on a worker thread.
 pub fn (mut vm Vm) print_uncaught(mut ts &ThreadState, err IError) {
 	msg := 'Exception in thread "${ts.id}" ${err.msg()}'
 	if sink := vm.config.sink_stderr {

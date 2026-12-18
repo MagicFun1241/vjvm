@@ -40,14 +40,12 @@ pub:
 	om            ?ObjectMethodsData
 }
 
-const (
-	mh_invoke_static      = 6
-	mh_new_invoke_special = 8
-)
+const mh_invoke_static = 6
+const mh_new_invoke_special = 8
 
 // bootstrap_callsite resolves the BootstrapMethods entry for a call site on
 // first execution and caches the result.
-fn (mut vm Vm) bootstrap_callsite(rc &RuntimeClass, bsm_idx u32, name string, desc MethodDesc, mut ts &ThreadState) !&CallSite {
+fn (mut vm Vm) bootstrap_callsite(rc &RuntimeClass, bsm_idx u32, name string, desc MethodDesc) !&CallSite {
 	jc := rc.class
 	if int(bsm_idx) >= jc.bootstraps.len {
 		return VmError{ kind: .linkage, message: 'bootstrap method index ${bsm_idx} out of range in ${rc.name}', offset: -1 }
@@ -72,7 +70,8 @@ fn (mut vm Vm) bootstrap_callsite(rc &RuntimeClass, bsm_idx u32, name string, de
 			}
 			return &CallSite{ kind: .concat, desc: desc, recipe: recipe.bytestr(), concat_consts: []JavaValue{} }
 		}
-		'java/lang/invoke/LambdaMetafactory.metafactory', 'java/lang/invoke/LambdaMetafactory.altMetafactory' {
+		'java/lang/invoke/LambdaMetafactory.metafactory',
+		'java/lang/invoke/LambdaMetafactory.altMetafactory' {
 			return vm.bootstrap_lambda(jc, bm, name, desc)!
 		}
 		'java/lang/runtime/ObjectMethods.bootstrap' {
@@ -182,7 +181,7 @@ pub fn (mut vm Vm) execute_indy(rc &RuntimeClass, method_key string, at int, c C
 	if s := site {
 		return vm.run_callsite(s, args, mut ts)
 	}
-	s := vm.bootstrap_callsite(rc, c.a, c.s, desc, mut ts)!
+	s := vm.bootstrap_callsite(rc, c.a, c.s, desc)!
 	vm.callsites_sync.lock()
 	vm.call_sites[key] = s
 	vm.callsites_sync.unlock()
@@ -324,6 +323,7 @@ pub fn (mut vm Vm) call_lambda(lam LambdaData, args []JavaValue, mut ts &ThreadS
 	}
 }
 
+// invoke_static_by_name resolves and calls a static method by name.
 pub fn (mut vm Vm) invoke_static_by_name(cls string, name string, desc string, args []JavaValue, mut ts &ThreadState) !JavaValue {
 	rc := vm.resolve_class(cls)!
 	t := vm.resolve_static_method(rc, name, desc) or {
@@ -335,6 +335,7 @@ pub fn (mut vm Vm) invoke_static_by_name(cls string, name string, desc string, a
 	return vm.call_target(t, null_ref, args, mut ts)
 }
 
+// invoke_instance_by_name resolves and calls an instance method by name.
 pub fn (mut vm Vm) invoke_instance_by_name(cls string, name string, desc string, recv ObjectRef, args []JavaValue, mut ts &ThreadState) !JavaValue {
 	rc := vm.resolve_class(cls)!
 	t := vm.resolve_method(rc, name, desc) or {

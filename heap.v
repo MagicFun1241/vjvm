@@ -63,6 +63,7 @@ pub mut:
 	lambda     ?LambdaData
 }
 
+// is_string reports whether this object is a Java string.
 pub fn (o &HeapObject) is_string() bool { return o.kind == .string }
 
 // units_key builds a lossless map key from UTF-16 units (2 raw bytes per unit).
@@ -94,6 +95,7 @@ pub fn (mut vm Vm) alloc_instance(class_name string, slot_count int) !ObjectRef 
 	return ObjectRef{ id: id }
 }
 
+// alloc_array creates a Java array of the given element type and length.
 pub fn (mut vm Vm) alloc_array(elem_kind ValueKind, elem_desc string, len int) !ObjectRef {
 	if len < 0 {
 		return VmError{ kind: .runtime, message: 'negative array size ${len}', offset: -1 }
@@ -112,6 +114,7 @@ pub fn (mut vm Vm) alloc_array(elem_kind ValueKind, elem_desc string, len int) !
 	return ObjectRef{ id: id }
 }
 
+// alloc_string interns a string by exact UTF-16 content (JVMS 5.1).
 pub fn (mut vm Vm) alloc_string(units []u16) !ObjectRef {
 	return vm.intern_units(units)
 }
@@ -150,6 +153,7 @@ pub fn (mut vm Vm) intern_units(units []u16) !ObjectRef {
 	return ObjectRef{ id: id }
 }
 
+// alloc_class_mirror creates the java/lang/Class instance for a class.
 pub fn (mut vm Vm) alloc_class_mirror(class_name string) !ObjectRef {
 	vm.heap_sync.lock()
 	defer {
@@ -177,6 +181,7 @@ pub fn (vm &Vm) heap(r ObjectRef) !&HeapObject {
 	}
 }
 
+// string_of_ref converts a Java string object to a V string.
 pub fn (vm &Vm) string_of_ref(r ObjectRef) !string {
 	o := vm.heap(r)!
 	if o.kind != .string {
@@ -185,7 +190,7 @@ pub fn (vm &Vm) string_of_ref(r ObjectRef) !string {
 	return units_to_string(o.units)
 }
 
-// string units access used by natives
+// string_units returns the UTF-16 units of a Java string object.
 pub fn (vm &Vm) string_units(r ObjectRef) ![]u16 {
 	o := vm.heap(r)!
 	if o.kind != .string {
@@ -200,6 +205,7 @@ pub fn (vm &Vm) units_of(r ObjectRef) ![]u16 {
 	return o.units
 }
 
+// class_name_of returns the runtime class name of an object.
 pub fn (vm &Vm) class_name_of(r ObjectRef) string {
 	o := vm.heap(r) or { return '<invalid>' }
 	return o.class_name

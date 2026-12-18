@@ -56,6 +56,7 @@ pub mut:
 	exit_code      int
 }
 
+// new_vm builds a Vm: loads the classpath, registers builtins, creates the main thread state.
 pub fn new_vm(config VmConfig) !&Vm {
 	loader := new_loader(config.class_path)!
 	mut vm := &Vm{
@@ -116,21 +117,21 @@ pub fn (mut vm Vm) invoke(class_name string, method string, desc string, args []
 		}
 	}
 	if !have {
-		if nf := vm.lookup_native_chain_pub(rc, method, desc) {
+		if nf := vm.lookup_native_chain(rc, method, desc) {
 			mut ts := vm.main_thread
-			mut ctx := vm.native_context_pub(mut ts, null_ref)
+			mut ctx := vm.native_context(mut ts, null_ref)
 			return nf(mut vm, mut ctx, args) or { return normalize_uncaught(err) }
 		}
 		return VmError{ kind: .linkage, message: 'method not found: ${class_name}.${method}${desc}', offset: -1 }
 	}
 	mut recv := null_ref
-	mut cargs := args
-	if t.m.access & acc_static == 0 {
+	cargs := if t.m.access & acc_static == 0 {
 		if args.len == 0 {
 			return VmError{ kind: .runtime, message: 'instance method ${class_name}.${method} invoked without receiver', offset: -1 }
 		}
-		recv = args[0].ref
-		cargs = args[1..]
+		args[1..]
+	} else {
+		args
 	}
 	mut ts := vm.main_thread
 	r := vm.call_target(t, recv, cargs, mut ts) or { return normalize_uncaught(err) }
@@ -165,30 +166,31 @@ pub fn (mut vm Vm) invoke_main(class_name string, args []string) ! {
 pub fn (mut vm Vm) call_method(r ObjectRef, name string, args []JavaValue) !JavaValue {
 	o := vm.heap(r)!
 	rc := vm.resolve_class(o.class_name)!
-	mut cur := rc
-	for {
-		for _, mm in cur.methods_by_key {
-			if mm.name == name && mm.desc.args.len == args.len {
-				mut ts := vm.main_thread
-				t2 := MethodTarget{ rc: cur, m: mm }
-				return vm.call_target(t2, r, args, mut ts) or {
-					return normalize_uncaught(err)
-				}
-			}
-		}
-		if s := cur.superc {
-			cur = s
-		} else {
-			break
-		}
+	if found := vm.find_callable_by_arity(rc, name, args.len) {
+		mut ts := vm.main_thread
+		return vm.call_target(found, r, args, mut ts) or { return normalize_uncaught(err) }
 	}
 	// native fallback
-	if nf := vm.lookup_native_chain_pub(rc, name, '') {
+	if nf := vm.lookup_native_chain_arity(rc, name, args.len) {
 		mut ts := vm.main_thread
-		mut ctx := vm.native_context_pub(mut ts, r)
+		mut ctx := vm.native_context(mut ts, r)
 		return nf(mut vm, mut ctx, args) or { return normalize_uncaught(err) }
 	}
 	return VmError{ kind: .linkage, message: 'method not found on ${o.class_name}: ${name}/${args.len} args', offset: -1 }
+}
+
+// find_callable_by_arity resolves the first name+arg-count match in the class
+// chain (used by the arity-based public API entry).
+fn (mut vm Vm) find_callable_by_arity(rc &RuntimeClass, name string, arg_count int) ?MethodTarget {
+	for _, mm in rc.methods_by_key {
+		if mm.name == name && mm.desc.args.len == arg_count {
+			return MethodTarget{ rc: rc, m: mm }
+		}
+	}
+	if s := rc.superc {
+		return vm.find_callable_by_arity(s, name, arg_count)
+	}
+	return none
 }
 
 // --------------------------------------------------------------------------
@@ -199,6 +201,7 @@ pub fn (mut vm Vm) make_string(s string) !JavaValue {
 	return reference_value(vm.intern_units(string_to_units(s))!)
 }
 
+// string_of converts a JavaValue holding a String to a V string.
 pub fn (vm &Vm) string_of(v JavaValue) !string {
 	if is_null(v) {
 		return VmError{ kind: .runtime, message: 'string_of on null', offset: -1 }
@@ -206,6 +209,7 @@ pub fn (vm &Vm) string_of(v JavaValue) !string {
 	return vm.string_of_ref(v.ref)
 }
 
+// get_static reads a static field by name (triggers class init).
 pub fn (mut vm Vm) get_static(class_name string, field string) !JavaValue {
 	mut rc := vm.resolve_class(class_name)!
 	for i, e in rc.static_layout {
@@ -217,6 +221,7 @@ pub fn (mut vm Vm) get_static(class_name string, field string) !JavaValue {
 	return VmError{ kind: .linkage, message: 'static field not found: ${class_name}.${field}', offset: -1 }
 }
 
+// set_static writes a static field by name (triggers class init).
 pub fn (mut vm Vm) set_static(class_name string, field string, v JavaValue) ! {
 	mut rc := vm.resolve_class(class_name)!
 	for i, e in rc.static_layout {
@@ -229,6 +234,7 @@ pub fn (mut vm Vm) set_static(class_name string, field string, v JavaValue) ! {
 	return VmError{ kind: .linkage, message: 'static field not found: ${class_name}.${field}', offset: -1 }
 }
 
+// class_of returns the runtime class name behind an ObjectRef.
 pub fn (vm &Vm) class_of(r ObjectRef) !string {
 	o := vm.heap(r)!
 	return o.class_name
@@ -246,6 +252,7 @@ pub fn (mut vm Vm) write_stdout(s string) {
 	}
 }
 
+// write_stderr routes to sink_stderr or the host stderr.
 pub fn (mut vm Vm) write_stderr(s string) {
 	if sink := vm.config.sink_stderr {
 		sink(vm, s)
@@ -254,6 +261,7 @@ pub fn (mut vm Vm) write_stderr(s string) {
 	}
 }
 
+// read_line_stdin reads via stdin_hook or the host stdin.
 pub fn (mut vm Vm) read_line_stdin() ?string {
 	if hook := vm.config.stdin_hook {
 		return hook()
@@ -305,6 +313,7 @@ fn file_name_start(class_name string) int {
 	return 0
 }
 
+// system_exit records the JVM exit code (JVMS exit semantics).
 pub fn (mut vm Vm) system_exit(code int) {
 	vm.exited = true
 	vm.exit_code = code
@@ -330,32 +339,5 @@ fn (mut vm Vm) join_user_threads() {
 	}
 }
 
-// lookup_native_chain_pub / native_context_pub are public shims used by
-// call_method.
-pub fn (mut vm Vm) lookup_native_chain_pub(rc &RuntimeClass, name string, _desc string) ?NativeFn {
-	if name.len == 0 {
-		return none
-	}
-	mut cur := rc
-	for {
-		k := '${cur.name}.${name}${_desc}'
-		vm.natives_sync.lock()
-		mut found := ?NativeFn(none)
-		if k in vm.natives {
-			found = vm.natives[k]
-		}
-		vm.natives_sync.unlock()
-		if f2 := found {
-			return f2
-		}
-		if s := cur.superc {
-			cur = s
-		} else {
-			return none
-		}
-	}
-}
-
-pub fn (mut vm Vm) native_context_pub(mut ts &ThreadState, receiver ObjectRef) NativeContext {
-	return NativeContext{ thread: ts, receiver: receiver, frames: ts.frames.clone() }
-}
+// lookup_native_chain_arity / native_context live in exec.v; call_method and
+// invoke use them directly.

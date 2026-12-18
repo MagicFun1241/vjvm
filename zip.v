@@ -21,13 +21,13 @@ pub mut:
 	order   []string
 }
 
-const zip_eocd_sig = 0x06054b50
 const zip_cd_sig = 0x02014b50
 const zip_local_sig = 0x04034b50
 
+// read_jar parses a ZIP/JAR central directory from in-memory bytes.
 pub fn read_jar(data []u8) !&JarFile {
 	eocd := find_eocd(data)!
-	$if debug_zip ? {
+	$if debug_vm ? {
 		eprintln('read_jar: eocd=${eocd} len=${data.len}')
 	}
 	mut count := int(u16_at(data, eocd + 10))
@@ -35,7 +35,7 @@ pub fn read_jar(data []u8) !&JarFile {
 	cd_size := u32_at(data, eocd + 12)
 	mut pos := int(u32_at(data, eocd + 16))
 	cd_end := pos + int(cd_size)
-	$if debug_zip ? {
+	$if debug_vm ? {
 		eprintln('read_jar: count=${count} cd_size=${cd_size} pos=${pos} cd_end=${cd_end}')
 	}
 	// ZIP64 jars are out of scope; a zero count with entries present suggests it
@@ -68,6 +68,7 @@ pub fn read_jar(data []u8) !&JarFile {
 	return jf
 }
 
+// entry_bytes decompresses and returns one entry (stored or deflate).
 pub fn (j &JarFile) entry_bytes(jar_data []u8, name string) ![]u8 {
 	e := j.entries[name] or { return VmError{ kind: .io, message: 'no jar entry: ${name}', offset: -1 } }
 	if e.is_dir {

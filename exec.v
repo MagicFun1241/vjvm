@@ -20,8 +20,8 @@ pub mut:
 
 pub struct Frame {
 pub:
-	rc     &RuntimeClass
-	m      &MethodInfo
+	rc &RuntimeClass
+	m  &MethodInfo
 pub mut:
 	pc       int
 	at       int
@@ -32,6 +32,7 @@ pub mut:
 	sync_obj ObjectRef
 }
 
+// pad_value is the placeholder occupying the second slot of category-2 values.
 pub fn pad_value() JavaValue { return JavaValue{ kind: .void } }
 
 @[inline]
@@ -131,26 +132,56 @@ pub fn (mut vm Vm) register_native(class_name string, method string, desc string
 	vm.natives['${class_name}.${method}${desc}'] = f
 }
 
-fn (mut vm Vm) lookup_native_chain(rc &RuntimeClass, name string, desc string) ?NativeFn {
+// lookup_native_chain walks the class chain for a registered native.
+pub fn (mut vm Vm) lookup_native_chain(rc &RuntimeClass, name string, desc string) ?NativeFn {
+	// lock only around the map access per level — recursion while holding
+	// natives_sync would deadlock (V Mutex is not recursive)
 	vm.natives_sync.lock()
-	defer {
-		vm.natives_sync.unlock()
+	k := '${rc.name}.${name}${desc}'
+	mut found := ?NativeFn(none)
+	if k in vm.natives {
+		found = vm.natives[k]
 	}
-	mut cur := rc
-	for {
-		if nf := vm.natives['${cur.name}.${name}${desc}'] {
-			return nf
-		}
-		if s := cur.superc {
-			cur = s
-		} else {
-			break
-		}
+	vm.natives_sync.unlock()
+	if nf := found {
+		return nf
+	}
+	if s := rc.superc {
+		return vm.lookup_native_chain(s, name, desc)
 	}
 	return none
 }
 
-fn (mut vm Vm) native_context(mut ts &ThreadState, receiver ObjectRef) NativeContext {
+// lookup_native_chain_arity finds a registered native by name and argument
+// count when the exact descriptor is unknown (public API arity dispatch).
+pub fn (mut vm Vm) lookup_native_chain_arity(rc &RuntimeClass, name string, arg_count int) ?NativeFn {
+	vm.natives_sync.lock()
+	prefix := '${rc.name}.${name}('
+	mut found := ?NativeFn(none)
+	for k, f in vm.natives {
+		if !k.starts_with(prefix) {
+			continue
+		}
+		desc := k[prefix.len - 1..]
+		if d := parse_method_descriptor(desc) {
+			if d.args.len == arg_count {
+				found = f
+				break
+			}
+		}
+	}
+	vm.natives_sync.unlock()
+	if f := found {
+		return f
+	}
+	if s := rc.superc {
+		return vm.lookup_native_chain_arity(s, name, arg_count)
+	}
+	return none
+}
+
+// native_context builds the NativeContext handed to native methods.
+pub fn (mut vm Vm) native_context(mut ts &ThreadState, receiver ObjectRef) NativeContext {
 	return NativeContext{ thread: ts, receiver: receiver, frames: ts.frames.clone() }
 }
 
@@ -299,6 +330,7 @@ pub fn (mut vm Vm) ref_is_instance(r ObjectRef, class_name string) !bool {
 	return vm.rc_is_instance(rc, class_name)
 }
 
+// rc_is_instance reports whether rc is (or derives from) target.
 pub fn (mut vm Vm) rc_is_instance(rc &RuntimeClass, target string) bool {
 	if target.starts_with('[') {
 		return vm.array_assignable(rc.name, target) or { false }
@@ -306,22 +338,18 @@ pub fn (mut vm Vm) rc_is_instance(rc &RuntimeClass, target string) bool {
 	if target == 'java/lang/Object' {
 		return true
 	}
-	mut cur := rc
-	for {
-		if cur.name == target {
+	if rc.name == target {
+		return true
+	}
+	for ifc in rc.interfaces {
+		if vm.iface_isa(ifc, target) {
 			return true
 		}
-		for ifc in cur.interfaces {
-			if vm.iface_isa(ifc, target) {
-				return true
-			}
-		}
-		if s := cur.superc {
-			cur = s
-		} else {
-			return false
-		}
 	}
+	if s := rc.superc {
+		return vm.rc_is_instance(s, target)
+	}
+	return false
 }
 
 fn (mut vm Vm) iface_isa(rc &RuntimeClass, target string) bool {
@@ -384,12 +412,13 @@ pub fn (mut vm Vm) throw_java(mut ts &ThreadState, class_name string, message st
 	return VmError{ kind: .java_throw, message: message, exception: ref, offset: -1 }
 }
 
+// new_exception_object builds a Throwable without running user constructors.
 pub fn (mut vm Vm) new_exception_object(mut ts &ThreadState, class_name string, message string) !ObjectRef {
 	rc := vm.resolve_class(class_name)!
 	ref := vm.alloc_instance(class_name, rc.layout.len)!
 	mut o := vm.heap(ref)!
 	if slot := rc.field_slot['detailMessage:Ljava/lang/String;'] {
-		if message.len > 0 {
+		if message != '' {
 			o.slots[slot] = reference_value(vm.intern_units(string_to_units(message))!)
 		}
 	}
@@ -397,6 +426,7 @@ pub fn (mut vm Vm) new_exception_object(mut ts &ThreadState, class_name string, 
 	return ref
 }
 
+// capture_trace snapshots the current Java stack for a Throwable.
 pub fn (mut vm Vm) capture_trace(ts &ThreadState) []FrameSnapshot {
 	return ts.frames.clone()
 }
@@ -418,9 +448,6 @@ pub fn (mut vm Vm) invoke_virtual_dispatch(recv ObjectRef, cls_name string, name
 	rc := vm.resolve_class(cls_name)!
 	t := vm.resolve_method(rc, name, desc) or {
 		if nf := vm.lookup_native_chain(rc, name, desc) {
-			$if debug_dispatch ? {
-				eprintln('native dispatch: ${rc.name}.${name}${desc} args=${args.len}')
-			}
 			return vm.call_native_fn(nf, recv, args, mut ts)
 		}
 		if lam := vm.lambda_of(recv) {
@@ -448,9 +475,15 @@ pub fn (mut vm Vm) invoke_special_by_name(current &RuntimeClass, named_name stri
 	mut t := MethodTarget{ rc: unsafe { nil }, m: unsafe { nil } }
 	mut resolve_err := ?IError(none)
 	if named.is_interface {
-		t = vm.resolve_interface_method(named, name, desc) or { resolve_err = err; t }
+		t = vm.resolve_interface_method(named, name, desc) or {
+			resolve_err = err
+			t
+		}
 	} else {
-		t = vm.resolve_method(named, name, desc) or { resolve_err = err; t }
+		t = vm.resolve_method(named, name, desc) or {
+			resolve_err = err
+			t
+		}
 	}
 	if e := resolve_err {
 		// synthesized superclasses and interface default natives carry no
@@ -461,7 +494,7 @@ pub fn (mut vm Vm) invoke_special_by_name(current &RuntimeClass, named_name stri
 		return e
 	}
 	if name != '<init>' && t.m.access & acc_private == 0 && current.class.access & acc_super != 0
-		&& vm.is_proper_superclass(current, named) {
+		&& is_proper_superclass(current, named) {
 		if s := current.superc {
 			t = vm.resolve_method(s, name, desc)!
 		}
@@ -474,18 +507,14 @@ pub fn (mut vm Vm) invoke_special_by_name(current &RuntimeClass, named_name stri
 	return vm.call_target(t, receiver, args, mut ts)
 }
 
-fn (mut vm Vm) is_proper_superclass(cur &RuntimeClass, named &RuntimeClass) bool {
-	mut c := cur
-	for {
-		if s := c.superc {
-			if s.name == named.name {
-				return true
-			}
-			c = s
-		} else {
-			return false
+fn is_proper_superclass(cur &RuntimeClass, named &RuntimeClass) bool {
+	if s := cur.superc {
+		if s.name == named.name {
+			return true
 		}
+		return is_proper_superclass(s, named)
 	}
+	return false
 }
 
 // --------------------------------------------------------------------------
