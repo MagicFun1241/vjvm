@@ -1,0 +1,15 @@
+module jdk
+
+import vjvm.core
+
+// JDK builtin areas. Every shape and native registration is lazy — classes
+// materialize at first resolution, natives fill the registry at startup.
+pub fn register_builtins(mut vm core.Vm) ! {
+	register_lang(mut vm)
+	register_string(mut vm)
+	register_math(mut vm)
+	register_wrapper(mut vm)!
+	register_io(mut vm)
+	register_thread(mut vm)!
+	register_collections(mut vm)!
+}

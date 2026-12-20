@@ -18,8 +18,9 @@ vm.invoke_main('com/example/Main', ['arg1', 'arg2'])!
 ## Quick start (CLI)
 
 ```
-v run cmd/vjvm -cp test/classes Hello
-v run cmd/vjvm -cp test/lib.jar com/example/Main arg1 arg2
+# point VMODULES at the parent of the repo so `import vjvm` resolves
+VMODULES=$(dirname $(pwd)) v run cmd/vjvm/main.v -cp test/classes Hello
+v run test/golden.v   # sets VMODULES itself and exercises the full suite
 ```
 
 `javac` from a JDK 17+ is only needed to *produce* class files; vjvm itself
@@ -122,28 +123,68 @@ vm.register_native('com/foo/Glue', 'compute', '(II)I',
 
 ## Layout
 
+The module is a three-layer package tree (no import cycles): the `vjvm` root
+is a thin facade re-exporting the engine, `vjvm.core` is the interpreter, and
+`vjvm.jdk` registers the synthesized JDK builtins through the declarative API
+in `core/registry.v`.
+
 | file | contents |
 |---|---|
-| `values.v` | value model, descriptors, errors |
-| `classfile.v` | class-file parser (all constant-pool tags, attributes, MUTF-8) |
-| `loader.v` / `zip.v` | classpath directories, registered bytes, JAR reader |
-| `heap.v` | object table, strings, maps/iterators state |
-| `link.v` | resolution, field layouts, class initialization |
-| `interp.v` | the full opcode dispatch loop |
-| `exec.v` | invocation, exception dispatch, native glue |
-| `indy.v` | BootstrapMethods: StringConcatFactory, LambdaMetafactory, ObjectMethods |
-| `thread.v` | ThreadState, monitors, Thread lifecycle |
-| `verify.v` | structural verification |
-| `jdk_*.v` | synthesized JDK classes + natives (core, string, collections) |
-| `vm.v` | public API |
-| `format.v` | Java-compatible number formatting + printf |
+| `vm.v`, `aliases.v` | facade: `new_vm`, type re-exports, value-constructor shims |
+| `core/vm.v` | `Vm`/`VmState`, invocation API, host sinks |
+| `core/values.v` | value model, descriptors, errors |
+| `core/classfile.v` | class-file parser (all constant-pool tags, attributes, MUTF-8) |
+| `core/loader.v`, `core/zip.v` | classpath directories, registered bytes, JAR reader |
+| `core/heap.v` | object table, strings, maps/iterators state |
+| `core/link.v` | resolution, field layouts, class initialization, synth class building |
+| `core/interp.v` | the full opcode dispatch loop |
+| `core/exec.v` | invocation, exception dispatch, native glue |
+| `core/registry.v` | declarative `JdkClass` registration API |
+| `core/indy.v` | BootstrapMethods: StringConcatFactory, LambdaMetafactory, ObjectMethods |
+| `core/thread.v` | ThreadState, monitors, Thread lifecycle |
+| `core/verify*.v` | structural + type-state (StackMapTable) verification |
+| `core/format.v` | Java-compatible number formatting + printf |
+| `core/utf.v` | UTF-16 <-> V string conversion, MUTF-8 |
+| `jdk/lang.v` | Object/Class/Throwable/Enum natives + class shapes (interfaces, exception hierarchy) |
+| `jdk/string.v` | String, StringBuilder, StringBuffer natives |
+| `jdk/math.v` | Math, StrictMath |
+| `jdk/wrapper.v` | the 8 wrapper classes: box/unbox, parse, compare, bitops |
+| `jdk/io.v` | System, PrintStream, InputStream |
+| `jdk/thread.v` | Thread natives |
+| `jdk/collections.v` | ArrayList, HashMap, HashSet, iterators, Objects, Arrays, Collections |
 | `cmd/vjvm` | CLI runner |
+
+### Registering JDK classes
+
+Every synthesized Java class is registered through one declarative call —
+shape, natives and static prefill together (`core/registry.v`):
+
+```v
+vm.register_jdk_class(
+	name:    'java/lang/Integer'
+	super_c: 'java/lang/Number'
+	ifaces:  ['java/lang/Comparable']
+	fields:  [jdk_field('value', 'I')]
+	statics: { 'MAX_VALUE': int_value(2147483647) }
+	methods: [
+		jdk_method('valueOf', '(I)Ljava/lang/Integer;',
+			fn (vm &core.Vm, _ctx &core.NativeContext, args []core.JavaValue) !core.JavaValue {
+				return alloc_box(mut vm, 'java/lang/Integer', args[0])
+			}),
+	]
+)
+```
+
+Classes build lazily at first resolution; `statics` apply at class
+initialization (use the `init` hook for statics that allocate, e.g.
+`System.out`). `vm.register_native` remains the low-level escape hatch for
+loop-generated registrations.
 
 ## Testing
 
 ```
-v test .          # unit tests (parser, values, UTF-16, zip, loaders)
-v run test/golden # or compile the java/ programs with javac and diff
+v test .            # unit tests (parser, values, UTF-16, zip, loaders — now in core/)
+v run test/golden.v # golden suite vs the java outputs (needs javac on PATH)
 ```
 
 The golden suite compiles `test/java/*.java` with `javac`, runs each with both
