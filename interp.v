@@ -29,6 +29,14 @@ fn (mut f Frame) push_val(v JavaValue) {
 	}
 }
 
+// throw_frame_java refreshes the frame's stack snapshot (offset+line) and
+// constructs a Java exception — snapshot updates happen only at exception
+// construction points, not per opcode.
+fn (mut vm Vm) throw_frame_java(mut f Frame, mut ts &ThreadState, class_name string, message string) VmError {
+	vm.note_pc(f, mut ts)
+	return vm.throw_java(mut ts, class_name, message)
+}
+
 fn (mut vm Vm) note_pc(f &Frame, mut ts &ThreadState) {
 	if ts.frames.len > 0 {
 		mut s := &ts.frames[ts.frames.len - 1]
@@ -107,10 +115,6 @@ fn (mut vm Vm) resolve_condy(jc JavaClass, c Constant) !JavaValue {
 	return VmError{ kind: .unsupported, message: 'condy bootstrap ${h.cls}.${h.s} is not supported', offset: -1 }
 }
 
-fn (mut vm Vm) throw_npe(mut ts &ThreadState, msg string) VmError {
-	return vm.throw_java(mut ts, 'java/lang/NullPointerException', msg)
-}
-
 fn float_to_java_int(x f64) i64 {
 	if math.is_nan(x) {
 		return 0
@@ -159,13 +163,6 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 		op := f.m.code[f.pc]
 		f.at = f.pc
 		f.pc++
-		// keep the thread's top stack-frame snapshot current so exceptions
-		// constructed mid-frame (implicit throws, athrow) carry the right pc
-		if ts.frames.len > 0 {
-			ti := ts.frames.len - 1
-			ts.frames[ti].offset = f.at
-			ts.frames[ti].line = line_for(f.m, f.at)
-		}
 		match op {
 			0x00 {} // nop
 			0x01 { f.push_cat1(null_value()) } // aconst_null
@@ -216,7 +213,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				idx := f.pop()!
 				aref := f.pop()!
 				if is_null(aref) {
-					e := vm.throw_npe(mut ts, 'array load on null')
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'array load on null')
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
@@ -224,7 +221,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				}
 				mut o := vm.heap(aref.ref)!
 				if int(idx.i) < 0 || int(idx.i) >= o.arr.len {
-					e := vm.throw_java(mut ts, 'java/lang/ArrayIndexOutOfBoundsException', 'Index ${idx.i} out of bounds for length ${o.arr.len}')
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/ArrayIndexOutOfBoundsException', 'Index ${idx.i} out of bounds for length ${o.arr.len}')
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
@@ -258,7 +255,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				idx := f.pop()!
 				aref := f.pop()!
 				if is_null(aref) {
-					e := vm.throw_npe(mut ts, 'array store on null')
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'array store on null')
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
@@ -266,7 +263,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				}
 				mut o := vm.heap(aref.ref)!
 				if int(idx.i) < 0 || int(idx.i) >= o.arr.len {
-					e := vm.throw_java(mut ts, 'java/lang/ArrayIndexOutOfBoundsException', 'Index ${idx.i} out of bounds for length ${o.arr.len}')
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/ArrayIndexOutOfBoundsException', 'Index ${idx.i} out of bounds for length ${o.arr.len}')
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
@@ -284,7 +281,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 							o.elem_desc
 						}
 						if !is_null(v) && !vm.ref_is_instance(v.ref, store_target)! {
-							e := vm.throw_java(mut ts, 'java/lang/ArrayStoreException', '${vm.class_name_of(v.ref)} stored into ${o.elem_desc} array')
+							e := vm.throw_frame_java(mut f, mut ts, 'java/lang/ArrayStoreException', '${vm.class_name_of(v.ref)} stored into ${o.elem_desc} array')
 							if vm.throw_in_frame(mut f, e, mut ts)! {
 								continue
 							}
@@ -422,7 +419,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				b := f.pop()!
 				a := f.pop()!
 				if b.i == 0 {
-					e := vm.throw_java(mut ts, 'java/lang/ArithmeticException', '/ by zero')
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/ArithmeticException', '/ by zero')
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
@@ -436,7 +433,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				b := f.pop_cat2()!
 				a := f.pop_cat2()!
 				if b.i == 0 {
-					e := vm.throw_java(mut ts, 'java/lang/ArithmeticException', '/ by zero')
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/ArithmeticException', '/ by zero')
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
@@ -459,7 +456,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				b := f.pop()!
 				a := f.pop()!
 				if b.i == 0 {
-					e := vm.throw_java(mut ts, 'java/lang/ArithmeticException', '/ by zero')
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/ArithmeticException', '/ by zero')
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
@@ -471,7 +468,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				b := f.pop_cat2()!
 				a := f.pop_cat2()!
 				if b.i == 0 {
-					e := vm.throw_java(mut ts, 'java/lang/ArithmeticException', '/ by zero')
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/ArithmeticException', '/ by zero')
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
@@ -777,7 +774,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				if op == 0xb5 {
 					v := f.pop()!
 					if is_null(f.peek()) {
-						e := vm.throw_npe(mut ts, 'field write on null object')
+						e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'field write on null object')
 						if vm.throw_in_frame(mut f, e, mut ts)! {
 							continue
 						}
@@ -788,7 +785,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 					o.slots[ft.slot] = v
 				} else {
 					if is_null(f.peek()) {
-						e := vm.throw_npe(mut ts, 'field read on null object')
+						e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'field read on null object')
 						if vm.throw_in_frame(mut f, e, mut ts)! {
 							continue
 						}
@@ -808,13 +805,12 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				args := vm.pop_args(mut f, desc.arg_kinds)!
 				recv := f.pop()!
 				if is_null(recv) {
-					e := vm.throw_npe(mut ts, 'invokevirtual on null receiver for ${c.cls}.${c.s}')
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'invokevirtual on null receiver for ${c.cls}.${c.s}')
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
 					return e
 				}
-				vm.note_pc(f, mut ts)
 				o := vm.heap(recv.ref)!
 				r := vm.invoke_virtual_dispatch(recv.ref, o.class_name, c.s, c.desc, args, mut ts) or {
 					if vm.throw_in_frame(mut f, err, mut ts)! {
@@ -835,7 +831,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				args := vm.pop_args(mut f, desc.arg_kinds)!
 				recv := f.pop()!
 				if is_null(recv) {
-					e := vm.throw_npe(mut ts, 'invokespecial on null receiver for ${c.cls}.${c.s}')
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'invokespecial on null receiver for ${c.cls}.${c.s}')
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
@@ -898,13 +894,12 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				args := vm.pop_args(mut f, desc.arg_kinds)!
 				recv := f.pop()!
 				if is_null(recv) {
-					e := vm.throw_npe(mut ts, 'invokeinterface on null receiver for ${c.cls}.${c.s}')
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'invokeinterface on null receiver for ${c.cls}.${c.s}')
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
 					return e
 				}
-				vm.note_pc(f, mut ts)
 				o := vm.heap(recv.ref)!
 				r := vm.invoke_virtual_dispatch(recv.ref, o.class_name, c.s, c.desc, args, mut ts) or {
 					if vm.throw_in_frame(mut f, err, mut ts)! {
@@ -945,7 +940,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				}
 				mut rc := vm.resolve_class(c.s)!
 				if rc.is_interface || rc.is_abstract {
-					e := vm.throw_java(mut ts, 'java/lang/InstantiationError', simple_name(rc.name))
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/InstantiationError', simple_name(rc.name))
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
@@ -963,7 +958,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				atype := f.r8()!
 				count := f.pop()!
 				if count.i < 0 {
-					e := vm.throw_java(mut ts, 'java/lang/NegativeArraySizeException', '${count.i}')
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NegativeArraySizeException', '${count.i}')
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
@@ -982,7 +977,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				}
 				count := f.pop()!
 				if count.i < 0 {
-					e := vm.throw_java(mut ts, 'java/lang/NegativeArraySizeException', '${count.i}')
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NegativeArraySizeException', '${count.i}')
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
@@ -994,7 +989,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 			0xbe { // arraylength
 				aref := f.pop()!
 				if is_null(aref) {
-					e := vm.throw_npe(mut ts, 'arraylength on null')
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'arraylength on null')
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
@@ -1006,7 +1001,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 			0xbf { // athrow
 				v := f.pop()!
 				if is_null(v) {
-					e := vm.throw_npe(mut ts, 'athrow of null')
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'athrow of null')
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
@@ -1033,7 +1028,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 					}
 				} else {
 					if !is_null(v) && !vm.ref_is_instance(v.ref, c.s)! {
-						e := vm.throw_java(mut ts, 'java/lang/ClassCastException', 'class ${vm.class_name_of(v.ref)} cannot be cast to class ${c.s}')
+						e := vm.throw_frame_java(mut f, mut ts, 'java/lang/ClassCastException', 'class ${vm.class_name_of(v.ref)} cannot be cast to class ${c.s}')
 						if vm.throw_in_frame(mut f, e, mut ts)! {
 							continue
 						}
@@ -1045,7 +1040,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 			0xc2, 0xc3 { // monitorenter / monitorexit
 				v := f.pop()!
 				if is_null(v) {
-					e := vm.throw_npe(mut ts, 'monitor operation on null')
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'monitor operation on null')
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
@@ -1061,7 +1056,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 					f.monitors << v.ref
 				} else {
 					vm.monitor_exit(v.ref, mut ts) or {
-						e := vm.throw_java(mut ts, 'java/lang/IllegalMonitorStateException', 'monitorexit without ownership')
+						e := vm.throw_frame_java(mut f, mut ts, 'java/lang/IllegalMonitorStateException', 'monitorexit without ownership')
 						if vm.throw_in_frame(mut f, e, mut ts)! {
 							continue
 						}
@@ -1113,7 +1108,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				mut handled_neg := false
 				for cnt in counts {
 					if cnt < 0 {
-						e := vm.throw_java(mut ts, 'java/lang/NegativeArraySizeException', '${cnt}')
+						e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NegativeArraySizeException', '${cnt}')
 						if vm.throw_in_frame(mut f, e, mut ts)! {
 							handled_neg = true
 						} else {
