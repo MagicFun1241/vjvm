@@ -115,9 +115,10 @@ vm.register_native('com/foo/Glue', 'compute', '(II)I',
   with per-waiter channels for wait/notify). Class initialization follows the
   JVMS 5.5 state machine (in-progress blocking, erroneous classes).
 - **invokedynamic**: call sites are bootstrapped lazily and cached per BCI.
-- **Verification**: structural checks at load time (branch targets, exception
-  tables, switch shape) behind `config.verify`; not a full type-state
-  verifier.
+- **Verification**: structural checks (branch targets, exception tables,
+  switch shape) plus a full StackMapTable type-state dataflow pass
+  (JVMS §4.10.1: declared-frame continuation, uninitialized-reference
+  tracking, handler frames) behind `config.verify`.
 
 ## Layout
 
