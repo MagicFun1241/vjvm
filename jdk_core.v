@@ -271,7 +271,7 @@ pub fn (mut vm Vm) java_tostring_value(r ObjectRef, mut ts &ThreadState) !string
 	if o.kind == .class_mirror {
 		return class_dotted(o.mirror_of)
 	}
-	r2 := vm.invoke_virtual_dispatch(r, o.class_name, 'toString', '()Ljava/lang/String;', [], mut ts) or {
+	r2 := vm.invoke_virtual_dispatch(r, o.class_name, none, 'toString', '()Ljava/lang/String;', [], mut ts) or {
 		return '${o.class_name}@${r.id:x}'
 	}
 	if is_null(r2) {
@@ -287,7 +287,7 @@ pub fn (mut vm Vm) java_hash_value(desc string, v JavaValue, mut ts &ThreadState
 			return 0
 		}
 		o := vm.heap(v.ref)!
-		r2 := vm.invoke_virtual_dispatch(v.ref, o.class_name, 'hashCode', '()I', [], mut ts) or {
+		r2 := vm.invoke_virtual_dispatch(v.ref, o.class_name, none, 'hashCode', '()I', [], mut ts) or {
 			return jint(v.ref.id)
 		}
 		return r2.i
@@ -313,7 +313,7 @@ pub fn (mut vm Vm) component_equals(desc string, a JavaValue, b JavaValue, mut t
 			return true
 		}
 		o := vm.heap(a.ref)!
-		r := vm.invoke_virtual_dispatch(a.ref, o.class_name, 'equals', '(Ljava/lang/Object;)Z', [b], mut ts) or {
+		r := vm.invoke_virtual_dispatch(a.ref, o.class_name, none, 'equals', '(Ljava/lang/Object;)Z', [b], mut ts) or {
 			return a.ref.id == b.ref.id
 		}
 		return r.i != 0

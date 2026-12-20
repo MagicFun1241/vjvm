@@ -305,7 +305,7 @@ pub fn (mut vm Vm) call_lambda(lam LambdaData, args []JavaValue, mut ts &ThreadS
 			ref := vm.alloc_instance(lam.impl_class, rc.layout.len)!
 			mut all := lam.captures.clone()
 			all << ...args
-			vm.invoke_special_by_name(rc, lam.impl_class, '<init>', lam.impl_desc, ref, all, mut ts)!
+			vm.invoke_special_by_name(rc, vm.resolve_class(lam.impl_class)!, '<init>', lam.impl_desc, ref, all, mut ts)!
 			return reference_value(ref)
 		}
 		else {

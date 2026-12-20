@@ -33,6 +33,38 @@ pub mut:
 	is_static bool
 }
 
+// ResolvedCpEntry is the per-constant-pool-index resolution cache. Entries
+// are built once (immutable after publish) and swapped into
+// RuntimeClass.resolved[idx] — concurrent duplicate fills are benign
+// last-write-wins with equivalent content.
+pub enum CpResolvedKind {
+	field
+	static_field
+	method
+	string_const
+	class_mirror
+}
+
+pub struct InlineCache {
+pub:
+	recv   &RuntimeClass
+	target MethodTarget
+}
+
+pub struct ResolvedCpEntry {
+pub mut:
+	kind      CpResolvedKind
+	ft        ?FieldTarget   // field / static_field
+	mt        ?MethodTarget  // method (named-class target)
+	mic       ?&InlineCache  // monomorphic inline cache for virtual dispatch
+	val       ?ObjectRef     // string_const / class_mirror
+	md        ?MethodDesc    // parsed descriptor of the referenced method
+	ret_kind  ?ValueKind
+	nrc       ?&RuntimeClass // named class of a method reference
+	name      string
+	desc      string
+}
+
 @[heap]
 pub struct RuntimeClass {
 pub mut:
@@ -55,6 +87,7 @@ pub mut:
 	init_lock      &sync.Mutex
 	init_cond      &sync.Cond
 	mirror         ObjectRef
+	resolved       []&ResolvedCpEntry
 }
 
 // has_default_methods reports whether the class declares default methods.
@@ -136,6 +169,7 @@ fn (mut vm Vm) build_runtime_class(mut jc JavaClass) !&RuntimeClass {
 		init_lock:      ilock
 		init_cond:      sync.new_cond(ilock)
 		mirror:         vm.alloc_class_mirror(jc.name)!
+		resolved:       []&ResolvedCpEntry{len: jc.constants.len, init: unsafe { nil }}
 	}
 	return rc
 }

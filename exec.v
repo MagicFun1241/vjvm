@@ -140,7 +140,7 @@ pub fn (mut vm Vm) lookup_native_chain(rc &RuntimeClass, name string, desc strin
 	k := '${rc.name}.${name}${desc}'
 	mut found := ?NativeFn(none)
 	if k in vm.natives {
-		found = vm.natives[k]
+		found = vm.natives[k] or { none }
 	}
 	vm.natives_sync.unlock()
 	if nf := found {
@@ -272,6 +272,66 @@ fn (mut vm Vm) call_method_native(t MethodTarget, receiver ObjectRef, args []Jav
 		method:  t.m.name
 		offset:  -1
 	}
+}
+
+// --------------------------------------------------------------------------
+// Resolved-CP caches
+// --------------------------------------------------------------------------
+
+// cp_resolved returns the cached resolution for a constant-pool index,
+// building it on first use. Entries are published by a single reference
+// store; concurrent duplicate fills are benign (equivalent content).
+// Resolution failures are never cached — they re-throw per access.
+pub fn (mut vm Vm) cp_resolved(mut rc &RuntimeClass, idx u16) !&ResolvedCpEntry {
+	if int(idx) >= rc.resolved.len {
+		return VmError{ kind: .format, message: 'CP index ${idx} out of range in ${rc.name}', offset: -1 }
+	}
+	e_hit := rc.resolved[idx]
+	if e_hit != unsafe { nil } {
+		return e_hit
+	}
+	c := rc.class.constants[idx]
+	mut entry := &ResolvedCpEntry{}
+	match c.kind {
+		.field {
+			target_rc := vm.resolve_class(c.cls)!
+			ft := vm.resolve_field(target_rc, c.s, c.desc)!
+			entry.kind = if ft.is_static { CpResolvedKind.static_field } else { CpResolvedKind.field }
+			entry.ft = ft
+		}
+		.method, .interface_method {
+			target_rc := vm.resolve_class(c.cls)!
+			// resolution failure is NOT cached as an error: entry.mt stays
+			// none and the dispatch sites apply their native/lambda fallbacks
+			if mt := vm.resolve_method(target_rc, c.s, c.desc) {
+				entry.mt = mt
+			} else {
+				if mt2 := vm.resolve_interface_method(target_rc, c.s, c.desc) {
+					entry.mt = mt2
+				}
+			}
+			desc := parse_method_descriptor(c.desc)!
+			entry.md = desc
+			entry.ret_kind = desc.ret_kind
+			entry.nrc = target_rc
+			entry.name = c.s
+			entry.desc = c.desc
+			entry.kind = CpResolvedKind.method
+		}
+		.string {
+			entry.kind = CpResolvedKind.string_const
+			entry.val = vm.intern_units(c.units)!
+		}
+		.class {
+			entry.kind = CpResolvedKind.class_mirror
+			entry.val = vm.class_mirror(c.s)!
+		}
+		else {
+			return VmError{ kind: .unsupported, message: 'CP kind ${c.kind} is not cacheable', offset: -1 }
+		}
+	}
+	rc.resolved[idx] = entry
+	return entry
 }
 
 // --------------------------------------------------------------------------
@@ -444,7 +504,16 @@ fn (mut vm Vm) lambda_of(r ObjectRef) ?LambdaData {
 }
 
 // invoke_virtual_dispatch performs dynamic dispatch on the receiver's class.
-pub fn (mut vm Vm) invoke_virtual_dispatch(recv ObjectRef, cls_name string, name string, desc string, args []JavaValue, mut ts &ThreadState) !JavaValue {
+// When `e` carries a resolved-CP entry, a monomorphic inline cache short-circuits
+// the common pure-bytecode path and is republished on receiver-class changes.
+pub fn (mut vm Vm) invoke_virtual_dispatch(recv ObjectRef, cls_name string, e ?&ResolvedCpEntry, name string, desc string, args []JavaValue, mut ts &ThreadState) !JavaValue {
+	if entry := e {
+		if ic := entry.mic {
+			if ic.recv.name == cls_name {
+				return vm.call_target(ic.target, recv, args, mut ts)
+			}
+		}
+	}
 	rc := vm.resolve_class(cls_name)!
 	t := vm.resolve_method(rc, name, desc) or {
 		if nf := vm.lookup_native_chain(rc, name, desc) {
@@ -464,14 +533,17 @@ pub fn (mut vm Vm) invoke_virtual_dispatch(recv ObjectRef, cls_name string, name
 		}
 		return vm.call_method_native(t, recv, args, mut ts)
 	}
+	if mut entry := e {
+		// pure bytecode path — publish the inline cache for this site
+		entry.mic = &InlineCache{ recv: rc, target: t }
+	}
 	return vm.call_target(t, recv, args, mut ts)
 }
 
 // invoke_special_by_name implements invokespecial selection: <init> and
 // private methods invoke in the named class; super-calls search the current
 // class's superclass chain (ACC_SUPER).
-pub fn (mut vm Vm) invoke_special_by_name(current &RuntimeClass, named_name string, name string, desc string, receiver ObjectRef, args []JavaValue, mut ts &ThreadState) !JavaValue {
-	named := vm.resolve_class(named_name)!
+pub fn (mut vm Vm) invoke_special_by_name(current &RuntimeClass, named &RuntimeClass, name string, desc string, receiver ObjectRef, args []JavaValue, mut ts &ThreadState) !JavaValue {
 	mut t := MethodTarget{ rc: unsafe { nil }, m: unsafe { nil } }
 	mut resolve_err := ?IError(none)
 	if named.is_interface {

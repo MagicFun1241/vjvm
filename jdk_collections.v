@@ -925,14 +925,14 @@ fn (mut vm Vm) merge_sort_values(arr []JavaValue, comparator_id u64, mut ts &Thr
 fn (mut vm Vm) values_le(a JavaValue, b JavaValue, comparator_id u64, mut ts &ThreadState) !bool {
 	if comparator_id != 0 {
 		o := vm.heap_by_id(comparator_id)!
-		r := vm.invoke_virtual_dispatch(ObjectRef{ id: comparator_id }, o.class_name, 'compare', '(Ljava/lang/Object;Ljava/lang/Object;)I', [
+		r := vm.invoke_virtual_dispatch(ObjectRef{ id: comparator_id }, o.class_name, none, 'compare', '(Ljava/lang/Object;Ljava/lang/Object;)I', [
 			a,
 			b,
 		], mut ts)!
 		return r.i <= 0
 	}
 	oa := vm.heap(a.ref)!
-	r := vm.invoke_virtual_dispatch(a.ref, oa.class_name, 'compareTo', '(Ljava/lang/Object;)I', [b], mut ts)!
+	r := vm.invoke_virtual_dispatch(a.ref, oa.class_name, none, 'compareTo', '(Ljava/lang/Object;)I', [b], mut ts)!
 	return r.i <= 0
 }
 

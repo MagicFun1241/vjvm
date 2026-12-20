@@ -734,62 +734,58 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				return void_value()
 			}
 			0xb2 { // getstatic
-				c := f.cp(f.r16()!)!
-				if c.kind != .field {
+				mut frc := f.rc
+				e := vm.cp_resolved(mut frc, f.r16()!)!
+				mut ft := e.ft or {
 					return VmError{ kind: .linkage, message: 'getstatic on non-field constant', offset: f.at }
 				}
-				rc := vm.resolve_class(c.cls)!
-				mut ft := vm.resolve_field(rc, c.s, c.desc)!
 				if !ft.is_static {
-					return VmError{ kind: .linkage, message: 'getstatic on instance field ${c.cls}.${c.s}', offset: f.at }
+					return VmError{ kind: .linkage, message: 'getstatic on instance field', offset: f.at }
 				}
 				vm.ensure_initialized(mut ft.rc, mut ts)!
-				vm.note_pc(f, mut ts)
 				f.push_val(ft.rc.statics[ft.slot])
 			}
 			0xb3 { // putstatic
-				c := f.cp(f.r16()!)!
-				if c.kind != .field {
+				mut frc := f.rc
+				e := vm.cp_resolved(mut frc, f.r16()!)!
+				mut ft := e.ft or {
 					return VmError{ kind: .linkage, message: 'putstatic on non-field constant', offset: f.at }
 				}
-				rc := vm.resolve_class(c.cls)!
-				mut ft := vm.resolve_field(rc, c.s, c.desc)!
 				if !ft.is_static {
-					return VmError{ kind: .linkage, message: 'putstatic on instance field ${c.cls}.${c.s}', offset: f.at }
+					return VmError{ kind: .linkage, message: 'putstatic on instance field', offset: f.at }
 				}
 				vm.ensure_initialized(mut ft.rc, mut ts)!
 				v := f.pop()!
 				ft.rc.statics[ft.slot] = v
 			}
 			0xb4, 0xb5 { // getfield / putfield
-				c := f.cp(f.r16()!)!
-				if c.kind != .field {
+				mut frc := f.rc
+				ent := vm.cp_resolved(mut frc, f.r16()!)!
+				ft := ent.ft or {
 					return VmError{ kind: .linkage, message: 'field access on non-field constant', offset: f.at }
 				}
-				rc := vm.resolve_class(c.cls)!
-				ft := vm.resolve_field(rc, c.s, c.desc)!
 				if ft.is_static {
-					return VmError{ kind: .linkage, message: 'field access on static field ${c.cls}.${c.s}', offset: f.at }
+					return VmError{ kind: .linkage, message: 'field access on static field', offset: f.at }
 				}
 				if op == 0xb5 {
 					v := f.pop()!
 					if is_null(f.peek()) {
-						e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'field write on null object')
-						if vm.throw_in_frame(mut f, e, mut ts)! {
+						exc := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'field write on null object')
+						if vm.throw_in_frame(mut f, exc, mut ts)! {
 							continue
 						}
-						return e
+						return exc
 					}
 					objv := f.pop()!
 					mut o := vm.heap(objv.ref)!
 					o.slots[ft.slot] = v
 				} else {
 					if is_null(f.peek()) {
-						e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'field read on null object')
-						if vm.throw_in_frame(mut f, e, mut ts)! {
+						exc := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'field read on null object')
+						if vm.throw_in_frame(mut f, exc, mut ts)! {
 							continue
 						}
-						return e
+						return exc
 					}
 					objv := f.pop()!
 					o := vm.heap(objv.ref)!
@@ -797,22 +793,22 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				}
 			}
 			0xb6 { // invokevirtual
-				c := f.cp(f.r16()!)!
-				if c.kind != .method && c.kind != .interface_method {
+				mut frc := f.rc
+				ent := vm.cp_resolved(mut frc, f.r16()!)!
+				desc := ent.md or {
 					return VmError{ kind: .linkage, message: 'invokevirtual on non-method constant', offset: f.at }
 				}
-				desc := parse_method_descriptor(c.desc)!
 				args := vm.pop_args(mut f, desc.arg_kinds)!
 				recv := f.pop()!
 				if is_null(recv) {
-					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'invokevirtual on null receiver for ${c.cls}.${c.s}')
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'invokevirtual on null receiver')
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
 					return e
 				}
 				o := vm.heap(recv.ref)!
-				r := vm.invoke_virtual_dispatch(recv.ref, o.class_name, c.s, c.desc, args, mut ts) or {
+				r := vm.invoke_virtual_dispatch(recv.ref, o.class_name, ent, ent.name, ent.desc, args, mut ts) or {
 					if vm.throw_in_frame(mut f, err, mut ts)! {
 						continue
 					}
@@ -823,22 +819,22 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				}
 			}
 			0xb7 { // invokespecial
-				c := f.cp(f.r16()!)!
-				if c.kind != .method && c.kind != .interface_method {
+				mut frc := f.rc
+				ent := vm.cp_resolved(mut frc, f.r16()!)!
+				desc := ent.md or {
 					return VmError{ kind: .linkage, message: 'invokespecial on non-method constant', offset: f.at }
 				}
-				desc := parse_method_descriptor(c.desc)!
 				args := vm.pop_args(mut f, desc.arg_kinds)!
 				recv := f.pop()!
 				if is_null(recv) {
-					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'invokespecial on null receiver for ${c.cls}.${c.s}')
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'invokespecial on null receiver')
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
 					return e
 				}
 				vm.note_pc(f, mut ts)
-				r := vm.invoke_special_by_name(f.rc, c.cls, c.s, c.desc, recv.ref, args, mut ts) or {
+				r := vm.invoke_special_by_name(f.rc, ent.nrc or { return VmError{ kind: .linkage, message: "invokespecial on non-method constant", offset: f.at } }, ent.name, ent.desc, recv.ref, args, mut ts) or {
 					if vm.throw_in_frame(mut f, err, mut ts)! {
 						continue
 					}
@@ -849,59 +845,71 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				}
 			}
 			0xb8 { // invokestatic
-				c := f.cp(f.r16()!)!
-				if c.kind != .method && c.kind != .interface_method {
+				mut frc := f.rc
+				ent := vm.cp_resolved(mut frc, f.r16()!)!
+				desc := ent.md or {
 					return VmError{ kind: .linkage, message: 'invokestatic on non-method constant', offset: f.at }
 				}
-				desc := parse_method_descriptor(c.desc)!
 				args := vm.pop_args(mut f, desc.arg_kinds)!
 				vm.note_pc(f, mut ts)
-				rc := vm.resolve_class(c.cls)!
-				t := vm.resolve_static_method(rc, c.s, c.desc) or {
-					if nf := vm.lookup_native_chain(rc, c.s, c.desc) {
-						r2 := vm.call_native_fn(nf, null_ref, args, mut ts) or {
-							if vm.throw_in_frame(mut f, err, mut ts)! {
-								continue
-							}
-							return err
-						}
-						if desc.ret_kind != .void {
-							f.push_val(r2)
-						}
-						continue
+				nrc := ent.nrc or {
+					return VmError{ kind: .linkage, message: 'invokestatic on non-method constant', offset: f.at }
+				}
+				mut mt := ?MethodTarget(none)
+				if t := ent.mt {
+					if t.m.access & acc_static == 0 {
+						return VmError{ kind: .linkage, message: 'invokestatic on non-static method ${t.rc.name}.${t.m.name}', offset: f.at }
 					}
-					return err
+					mt = t
 				}
-				r := vm.call_target(t, null_ref, args, mut ts) or {
-					if vm.throw_in_frame(mut f, err, mut ts)! {
-						continue
+				if m := mt {
+					vm.ensure_initialized(mut m.rc, mut ts)!
+					r := vm.call_target(m, null_ref, args, mut ts) or {
+						if vm.throw_in_frame(mut f, err, mut ts)! {
+							continue
+						}
+						return err
 					}
-					return err
+					if desc.ret_kind != .void {
+						f.push_val(r)
+					}
+					continue
 				}
-				if desc.ret_kind != .void {
-					f.push_val(r)
+				// no bytecode target — native fallback on the named class chain
+				if nf := vm.lookup_native_chain(nrc, ent.name, ent.desc) {
+					r2 := vm.call_native_fn(nf, null_ref, args, mut ts) or {
+						if vm.throw_in_frame(mut f, err, mut ts)! {
+							continue
+						}
+						return err
+					}
+					if desc.ret_kind != .void {
+						f.push_val(r2)
+					}
+					continue
 				}
+				return VmError{ kind: .linkage, message: 'static method not found: ${nrc.name}.${ent.name}${ent.desc}', offset: f.at }
 			}
 			0xb9 { // invokeinterface
 				idx := f.r16()!
 				_ = f.r8()! // count
 				_ = f.r8()! // zero
-				c := f.cp(idx)!
-				if c.kind != .interface_method && c.kind != .method {
+				mut frc := f.rc
+				ent := vm.cp_resolved(mut frc, idx)!
+				desc := ent.md or {
 					return VmError{ kind: .linkage, message: 'invokeinterface on non-method constant', offset: f.at }
 				}
-				desc := parse_method_descriptor(c.desc)!
 				args := vm.pop_args(mut f, desc.arg_kinds)!
 				recv := f.pop()!
 				if is_null(recv) {
-					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'invokeinterface on null receiver for ${c.cls}.${c.s}')
+					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/NullPointerException', 'invokeinterface on null receiver')
 					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
 					return e
 				}
 				o := vm.heap(recv.ref)!
-				r := vm.invoke_virtual_dispatch(recv.ref, o.class_name, c.s, c.desc, args, mut ts) or {
+				r := vm.invoke_virtual_dispatch(recv.ref, o.class_name, ent, ent.name, ent.desc, args, mut ts) or {
 					if vm.throw_in_frame(mut f, err, mut ts)! {
 						continue
 					}
