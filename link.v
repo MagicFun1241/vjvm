@@ -31,6 +31,7 @@ pub mut:
 	rc        &RuntimeClass
 	slot      int
 	is_static bool
+	desc      string
 }
 
 // ResolvedCpEntry is the per-constant-pool-index resolution cache. Entries
@@ -177,12 +178,12 @@ fn (mut vm Vm) build_runtime_class(mut jc JavaClass) !&RuntimeClass {
 // resolve_class returns the runtime class, loading and linking on first use.
 // Never runs interpreter code; initialization happens in ensure_initialized.
 pub fn (mut vm Vm) resolve_class(name string) !&RuntimeClass {
-	vm.classes_sync.rlock()
-	if rc := vm.classes[name] {
-		vm.classes_sync.runlock()
+	vm.inner.classes_sync.rlock()
+	if rc := vm.inner.classes[name] {
+		vm.inner.classes_sync.runlock()
 		return rc
 	}
-	vm.classes_sync.runlock()
+	vm.inner.classes_sync.runlock()
 
 	if vm.known_synth_class(name) {
 		if rc := vm.synth_runtime_class(name) {
@@ -190,23 +191,31 @@ pub fn (mut vm Vm) resolve_class(name string) !&RuntimeClass {
 		}
 	}
 
-	data := vm.loader.load_bytes(name)!
+	data := vm.inner.loader.load_bytes(name)!
 	mut jc := parse_class(data)!
 	rc := vm.build_runtime_class(mut jc)!
 	if rc.name != name {
 		return VmError{ kind: .linkage, message: 'defined name ${rc.name} differs from requested ${name}', offset: -1 }
 	}
-	if vm.config.verify {
-		verify_class(rc)!
-	}
-	vm.classes_sync.lock()
-	defer {
-		vm.classes_sync.unlock()
-	}
-	if existing := vm.classes[name] {
+	// register BEFORE verifying: the verifier resolves referenced classes, and
+	// register-first breaks A↔B reference cycles (a cycle member found in the
+	// map returns immediately without re-verification). On verify failure the
+	// entry is rolled back.
+	vm.inner.classes_sync.lock()
+	if existing := vm.inner.classes[name] {
+		vm.inner.classes_sync.unlock()
 		return existing // another thread won the race
 	}
-	vm.classes[name] = rc
+	vm.inner.classes[name] = rc
+	vm.inner.classes_sync.unlock()
+	if vm.inner.config.verify {
+		vm.verify_class(rc) or {
+			vm.inner.classes_sync.lock()
+			vm.inner.classes.delete(name)
+			vm.inner.classes_sync.unlock()
+			return err
+		}
+	}
 	return rc
 }
 
@@ -217,12 +226,12 @@ pub fn (mut vm Vm) define_class(name string, data []u8) ! {
 		return VmError{ kind: .linkage, message: 'defined name ${name} differs from class name ${jc.name}', offset: -1 }
 	}
 	rc := vm.build_runtime_class(mut jc)!
-	vm.classes_sync.lock()
+	vm.inner.classes_sync.lock()
 	defer {
-		vm.classes_sync.unlock()
+		vm.inner.classes_sync.unlock()
 	}
-	vm.classes[name] = rc
-	vm.loader.add_bytes(name, data)
+	vm.inner.classes[name] = rc
+	vm.inner.loader.add_bytes(name, data)
 }
 
 // --------------------------------------------------------------------------
@@ -326,10 +335,10 @@ pub fn (mut vm Vm) resolve_static_method(rc &RuntimeClass, name string, desc str
 pub fn (mut vm Vm) resolve_field(rc &RuntimeClass, name string, desc string) !FieldTarget {
 	key := '${name}:${desc}'
 	if slot := rc.field_slot[key] {
-		return FieldTarget{ rc: rc, slot: slot, is_static: false }
+		return FieldTarget{ rc: rc, slot: slot, is_static: false, desc: desc }
 	}
 	if slot := rc.static_slot[key] {
-		return FieldTarget{ rc: rc, slot: slot, is_static: true }
+		return FieldTarget{ rc: rc, slot: slot, is_static: true, desc: desc }
 	}
 	mut queue := []&RuntimeClass{}
 	for i in 0 .. rc.interfaces.len {
@@ -366,12 +375,12 @@ pub fn (mut vm Vm) resolve_field(rc &RuntimeClass, name string, desc string) !Fi
 // The lookup lock is released BEFORE delegation: ensure_initialized runs
 // <clinit>, which resolves classes (rlock is not recursive on Windows).
 pub fn (mut vm Vm) ensure_initialized_named(name string, mut ts &ThreadState) ! {
-	vm.classes_sync.rlock()
-	mut rc := vm.classes[name] or {
-		vm.classes_sync.runlock()
+	vm.inner.classes_sync.rlock()
+	mut rc := vm.inner.classes[name] or {
+		vm.inner.classes_sync.runlock()
 		return VmError{ kind: .linkage, message: 'class not found: ${name}', offset: -1 }
 	}
-	vm.classes_sync.runlock()
+	vm.inner.classes_sync.runlock()
 	vm.ensure_initialized(mut rc, mut ts)!
 }
 
@@ -443,7 +452,7 @@ fn (mut vm Vm) initialize_class_body(mut rc &RuntimeClass, mut ts &ThreadState) 
 		}
 	}
 	// builtin static prefill hook (synthesized JDK classes)
-	if hook := vm.init_hooks[rc.name] {
+	if hook := vm.inner.init_hooks[rc.name] {
 		hook(mut vm, mut rc)!
 	}
 	// <clinit>

@@ -158,18 +158,18 @@ fn synth_class_set() map[string]string {
 }
 
 fn (mut vm Vm) known_synth_class(name string) bool {
-	return name in vm.synth_classes
+	return name in vm.inner.synth_classes
 }
 
 // synth_runtime_class builds (once) the runtime class for a synthesized JDK
-// type and registers it in vm.classes.
+// type and registers it in vm.inner.classes.
 pub fn (mut vm Vm) synth_runtime_class(name string) !&RuntimeClass {
-	vm.classes_sync.rlock()
-	if rc := vm.classes[name] {
-		vm.classes_sync.runlock()
+	vm.inner.classes_sync.rlock()
+	if rc := vm.inner.classes[name] {
+		vm.inner.classes_sync.runlock()
 		return rc
 	}
-	vm.classes_sync.runlock()
+	vm.inner.classes_sync.runlock()
 	mut spec := ?SynthSpec(none)
 	for s in synth_specs() {
 		if s.name == name {
@@ -182,22 +182,22 @@ pub fn (mut vm Vm) synth_runtime_class(name string) !&RuntimeClass {
 		return vm.build_synth_spec(sp)
 	}
 	// dynamically registered synth classes (collections iterators etc.)
-	if fields := vm.synth_fields[name] {
-		super_c := vm.synth_classes[name] or { 'java/lang/Object' }
+	if fields := vm.inner.synth_fields[name] {
+		super_c := vm.inner.synth_classes[name] or { 'java/lang/Object' }
 		mut jc := JavaClass{ name: name, super_name: super_c, major: 61, synthetic: true }
 		jc.access = acc_public | acc_super
 		for fd in fields {
 			jc.fields << FieldInfo{ access: acc_public, name: fd.name, descriptor: fd.desc, kind: field_descriptor_kind(fd.desc) or { ValueKind.reference } }
 		}
 		rc := vm.build_runtime_class(mut jc)!
-		vm.classes_sync.lock()
+		vm.inner.classes_sync.lock()
 		defer {
-			vm.classes_sync.unlock()
+			vm.inner.classes_sync.unlock()
 		}
-		if existing := vm.classes[name] {
+		if existing := vm.inner.classes[name] {
 			return existing
 		}
-		vm.classes[name] = rc
+		vm.inner.classes[name] = rc
 		return rc
 	}
 	return VmError{ kind: .linkage, message: 'class not found: ${name}', offset: -1 }
@@ -213,14 +213,14 @@ fn (mut vm Vm) build_synth_spec(sp SynthSpec) !&RuntimeClass {
 	jc.fields = sp.fields.clone()
 	jc.interfaces = sp.ifaces.clone()
 	rc := vm.build_runtime_class(mut jc)!
-	vm.classes_sync.lock()
+	vm.inner.classes_sync.lock()
 	defer {
-		vm.classes_sync.unlock()
+		vm.inner.classes_sync.unlock()
 	}
-	if existing := vm.classes[sp.name] {
+	if existing := vm.inner.classes[sp.name] {
 		return existing
 	}
-	vm.classes[sp.name] = rc
+	vm.inner.classes[sp.name] = rc
 	return rc
 }
 
@@ -271,7 +271,7 @@ pub fn (mut vm Vm) java_tostring_value(r ObjectRef, mut ts &ThreadState) !string
 	if o.kind == .class_mirror {
 		return class_dotted(o.mirror_of)
 	}
-	r2 := vm.invoke_virtual_dispatch(r, o.class_name, none, 'toString', '()Ljava/lang/String;', [], mut ts) or {
+	r2 := vm.invoke_virtual_dispatch(r, o.class_name, none, 'toString', '()Ljava/lang/String;', []JavaValue{}, mut ts) or {
 		return '${o.class_name}@${r.id:x}'
 	}
 	if is_null(r2) {
@@ -287,7 +287,7 @@ pub fn (mut vm Vm) java_hash_value(desc string, v JavaValue, mut ts &ThreadState
 			return 0
 		}
 		o := vm.heap(v.ref)!
-		r2 := vm.invoke_virtual_dispatch(v.ref, o.class_name, none, 'hashCode', '()I', [], mut ts) or {
+		r2 := vm.invoke_virtual_dispatch(v.ref, o.class_name, none, 'hashCode', '()I', []JavaValue{}, mut ts) or {
 			return jint(v.ref.id)
 		}
 		return r2.i
@@ -528,7 +528,7 @@ fn (mut vm Vm) register_throwable_natives() {
 		return reference_value(vm.alloc_string_uninterned(string_to_units(s))!)
 	})
 	vm.reg('java/lang/Throwable', 'getLocalizedMessage', '()Ljava/lang/String;', fn (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
-		nf := vm.natives['java/lang/Throwable.getMessage()Ljava/lang/String;'] or { return null_value() }
+		nf := vm.inner.natives['java/lang/Throwable.getMessage()Ljava/lang/String;'] or { return null_value() }
 		return nf(mut vm, mut ctx, args) or { return null_value() }
 	})
 	vm.reg('java/lang/Throwable', 'fillInStackTrace', '()Ljava/lang/Throwable;', fn (mut vm Vm, mut ctx NativeContext, _args []JavaValue) !JavaValue {
@@ -712,10 +712,10 @@ fn (mut vm Vm) register_math_natives() {
 }
 
 fn (mut vm Vm) java_random() f64 {
-	vm.rand_state ^= vm.rand_state << 13
-	vm.rand_state ^= vm.rand_state >> 7
-	vm.rand_state ^= vm.rand_state << 17
-	return f64(vm.rand_state >> 11) / 9007199254740992.0
+	vm.inner.rand_state ^= vm.inner.rand_state << 13
+	vm.inner.rand_state ^= vm.inner.rand_state >> 7
+	vm.inner.rand_state ^= vm.inner.rand_state << 17
+	return f64(vm.inner.rand_state >> 11) / 9007199254740992.0
 }
 
 // --------------------------------------------------------------------------
@@ -1177,7 +1177,7 @@ fn (mut vm Vm) register_system_natives() {
 		return long_value(time.now().unix_milli())
 	})
 	vm.reg('java/lang/System', 'nanoTime', '()J', fn (mut vm Vm, mut _ctx NativeContext, _args []JavaValue) !JavaValue {
-		return long_value(vm.stopwatch.elapsed().nanoseconds())
+		return long_value(vm.inner.stopwatch.elapsed().nanoseconds())
 	})
 	vm.reg('java/lang/System', 'exit', '(I)V', fn (mut vm Vm, mut _ctx NativeContext, args []JavaValue) !JavaValue {
 		vm.system_exit(int(args[0].i))
@@ -1481,11 +1481,11 @@ fn (mut vm Vm) register_enum_natives() {
 // --------------------------------------------------------------------------
 
 fn (mut vm Vm) register_hooks() ! {
-	vm.init_hooks['java/lang/Math'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
+	vm.inner.init_hooks['java/lang/Math'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
 		vm.set_static_slot_rc(mut rc, 'PI', double_value(math.pi))!
 		vm.set_static_slot_rc(mut rc, 'E', double_value(math.e))!
 	}
-	vm.init_hooks['java/util/Locale'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
+	vm.inner.init_hooks['java/util/Locale'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
 		root := vm.alloc_instance('java/util/Locale', 0)!
 		en := vm.alloc_instance('java/util/Locale', 0)!
 		us := vm.alloc_instance('java/util/Locale', 0)!
@@ -1493,11 +1493,11 @@ fn (mut vm Vm) register_hooks() ! {
 		vm.set_static_slot_rc(mut rc, 'ENGLISH', reference_value(en))!
 		vm.set_static_slot_rc(mut rc, 'US', reference_value(us))!
 	}
-	vm.init_hooks['java/lang/StrictMath'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
+	vm.inner.init_hooks['java/lang/StrictMath'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
 		vm.set_static_slot_rc(mut rc, 'PI', double_value(math.pi))!
 		vm.set_static_slot_rc(mut rc, 'E', double_value(math.e))!
 	}
-	vm.init_hooks['java/lang/System'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
+	vm.inner.init_hooks['java/lang/System'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
 		out := vm.alloc_instance('java/io/PrintStream', 0)!
 		err := vm.alloc_instance('java/io/PrintStream', 0)!
 		ins := vm.alloc_instance('java/io/InputStream', 0)!
@@ -1505,41 +1505,41 @@ fn (mut vm Vm) register_hooks() ! {
 		vm.set_static_slot_rc(mut rc, 'err', reference_value(err))!
 		vm.set_static_slot_rc(mut rc, 'in', reference_value(ins))!
 	}
-	vm.init_hooks['java/lang/Integer'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
+	vm.inner.init_hooks['java/lang/Integer'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
 		vm.set_static_slot_rc(mut rc, 'MAX_VALUE', int_value(2147483647))!
 		vm.set_static_slot_rc(mut rc, 'MIN_VALUE', int_value(-2147483648))!
 	}
-	vm.init_hooks['java/lang/Long'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
+	vm.inner.init_hooks['java/lang/Long'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
 		vm.set_static_slot_rc(mut rc, 'MAX_VALUE', long_value(9223372036854775807))!
 		vm.set_static_slot_rc(mut rc, 'MIN_VALUE', long_value(i64(-9223372036854775808)))!
 	}
-	vm.init_hooks['java/lang/Short'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
+	vm.inner.init_hooks['java/lang/Short'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
 		vm.set_static_slot_rc(mut rc, 'MAX_VALUE', short_value(32767))!
 		vm.set_static_slot_rc(mut rc, 'MIN_VALUE', short_value(-32768))!
 	}
-	vm.init_hooks['java/lang/Byte'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
+	vm.inner.init_hooks['java/lang/Byte'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
 		vm.set_static_slot_rc(mut rc, 'MAX_VALUE', byte_value(127))!
 		vm.set_static_slot_rc(mut rc, 'MIN_VALUE', byte_value(-128))!
 	}
-	vm.init_hooks['java/lang/Character'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
+	vm.inner.init_hooks['java/lang/Character'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
 		vm.set_static_slot_rc(mut rc, 'MAX_VALUE', char_value(u16(65535)))!
 		vm.set_static_slot_rc(mut rc, 'MIN_VALUE', char_value(u16(0)))!
 	}
-	vm.init_hooks['java/lang/Double'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
+	vm.inner.init_hooks['java/lang/Double'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
 		vm.set_static_slot_rc(mut rc, 'MAX_VALUE', double_value(math.f64_from_bits(0x7FEFFFFFFFFFFFFF)))!
 		vm.set_static_slot_rc(mut rc, 'MIN_VALUE', double_value(math.f64_from_bits(1)))!
 		vm.set_static_slot_rc(mut rc, 'POSITIVE_INFINITY', double_value(math.inf(1)))!
 		vm.set_static_slot_rc(mut rc, 'NEGATIVE_INFINITY', double_value(-math.inf(1)))!
 		vm.set_static_slot_rc(mut rc, 'NaN', double_value(math.inf(1) * 0.0))!
 	}
-	vm.init_hooks['java/lang/Float'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
+	vm.inner.init_hooks['java/lang/Float'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
 		vm.set_static_slot_rc(mut rc, 'MAX_VALUE', float_value(math.f32_from_bits(0x7F7FFFFF)))!
 		vm.set_static_slot_rc(mut rc, 'MIN_VALUE', float_value(math.f32_from_bits(1)))!
 		vm.set_static_slot_rc(mut rc, 'POSITIVE_INFINITY', float_value(f32(math.inf(1))))!
 		vm.set_static_slot_rc(mut rc, 'NEGATIVE_INFINITY', float_value(-f32(math.inf(1))))!
 		vm.set_static_slot_rc(mut rc, 'NaN', float_value(f32(math.inf(1)) * f32(0.0)))!
 	}
-	vm.init_hooks['java/lang/Boolean'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
+	vm.inner.init_hooks['java/lang/Boolean'] = fn (mut vm Vm, mut rc &RuntimeClass) ! {
 		f := vm.alloc_instance('java/lang/Boolean', 1)!
 		vm.heap(f)!.slots[0] = bool_value(false)
 		t := vm.alloc_instance('java/lang/Boolean', 1)!

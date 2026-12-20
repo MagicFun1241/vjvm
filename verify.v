@@ -1,15 +1,46 @@
 module vjvm
 
-// Structural verification (JVMS ch4 shape checks, not a full type-state
-// verifier). Enabled via VmConfig.verify. Checks per method with code:
-//   - branch targets (goto/ifs/switches) land inside the code array
-//   - exception table handler pcs are in range
-//   - stack map table frames are structurally well-formed (offset deltas
-//     increase, verification types have valid tags)
-// Operand-stack depth/locals bounds are enforced at runtime by the frame
-// (preallocated to max_stack) and push/pop checks.
+// Structural + type-state verification (JVMS §4.10).
+//
+// Structural pass: opcode operand lengths, branch targets, exception-table
+// ranges, switch shape.
+//
+// Type-state pass (verify_typestate): a dataflow checker over verification
+// types using the declared StackMapTable frames. At every declared frame the
+// incoming state must be assignable to the declared state; analysis then
+// continues with the DECLARED state (no LC-supertype merges, no fixed point —
+// each frame is analyzed once, so the walk is linear and terminating).
 
-// operand byte counts for the opcodes verify scans
+const verify_operand_len_table = [
+	// indexed by opcode; operand byte count (0 for no-immediate ops)
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x00-0x0f
+	1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x10-0x1d
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x1e-0x2d
+	0, 0, 0, 0, 0, 0, 0, 0, // 0x2e-0x35
+	1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x36-0x42
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x43-0x4e
+	0, 0, 0, 0, 0, 0, 0, 0, // 0x4f-0x56
+	0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x57-0x5f
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x60-0x6f
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x70-0x7b
+	0, 0, 0, 0, 0, 0, // 0x7c-0x81
+	0, 0, // 0x82-0x83
+	2, // 0x84 iinc
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x85-0x90
+	0, 0, 0, 0, 0, // 0x91-0x95
+	0, 0, 0, 0, // 0x96-0x99
+	2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, // 0x9a-0xa7 (if..goto)
+	0, 0, 0, 0, 0, // 0xa8-0xac
+	0, 0, 0, 0, 0, // 0xad-0xb1
+	2, 2, 2, 2, 2, 2, 2, 2, // 0xb2-0xb9
+	4, // 0xba invokedynamic
+	2, 1, 2, 0, 0, 2, 2, // 0xbb-0xc1
+	0, 0, // 0xc2-0xc3
+	-2, // 0xc4 wide (variable)
+	3, 2, 2, 4, 4, // 0xc5-0xc9
+]
+
+// operand byte counts for the opcodes verify scans (sparse form)
 fn opcode_operand_len(op u8) int {
 	return match op {
 		0x10 { 1 } // bipush
@@ -96,8 +127,7 @@ pub fn verify_method_code(rc_name string, m &MethodInfo) ! {
 			}
 		}
 		// branch target validation
-		if op == 0xa7 || op == 0xa8 || op in [0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f, 0xa0, 0xa1,
-			0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xc6, 0xc7] {
+		if op == 0xa7 || op == 0xa8 || op in [0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xc6, 0xc7] {
 			off := int(i16(u16(code[pc + 1]) << 8 | u16(code[pc + 2])))
 			target := at + off
 			if target < 0 || target >= clen {
@@ -120,12 +150,17 @@ pub fn verify_method_code(rc_name string, m &MethodInfo) ! {
 	}
 }
 
-// verify_class runs structural checks over all methods of a class.
-pub fn verify_class(rc &RuntimeClass) ! {
+// verify_class runs structural checks over all methods of a class, plus the
+// type-state dataflow pass when frames are present.
+pub fn (mut vm Vm) verify_class(rc &RuntimeClass) ! {
 	for i in 0 .. rc.class.methods.len {
 		m := &rc.class.methods[i]
-		if m.code.len > 0 {
-			verify_method_code(rc.name, m)!
+		if m.code.len == 0 {
+			continue
+		}
+		verify_method_code(rc.name, m)!
+		if rc.class.major >= 51 {
+			vm.vm_verify_method_typestate(rc, m)!
 		}
 	}
 }

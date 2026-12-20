@@ -125,24 +125,24 @@ fn line_for(m &MethodInfo, pc int) int {
 // --------------------------------------------------------------------------
 
 pub fn (mut vm Vm) register_native(class_name string, method string, desc string, f NativeFn) {
-	vm.natives_sync.lock()
+	vm.inner.natives_sync.lock()
 	defer {
-		vm.natives_sync.unlock()
+		vm.inner.natives_sync.unlock()
 	}
-	vm.natives['${class_name}.${method}${desc}'] = f
+	vm.inner.natives['${class_name}.${method}${desc}'] = f
 }
 
 // lookup_native_chain walks the class chain for a registered native.
 pub fn (mut vm Vm) lookup_native_chain(rc &RuntimeClass, name string, desc string) ?NativeFn {
 	// lock only around the map access per level — recursion while holding
 	// natives_sync would deadlock (V Mutex is not recursive)
-	vm.natives_sync.lock()
+	vm.inner.natives_sync.lock()
 	k := '${rc.name}.${name}${desc}'
 	mut found := ?NativeFn(none)
-	if k in vm.natives {
-		found = vm.natives[k] or { none }
+	if k in vm.inner.natives {
+		found = vm.inner.natives[k] or { none }
 	}
-	vm.natives_sync.unlock()
+	vm.inner.natives_sync.unlock()
 	if nf := found {
 		return nf
 	}
@@ -155,10 +155,10 @@ pub fn (mut vm Vm) lookup_native_chain(rc &RuntimeClass, name string, desc strin
 // lookup_native_chain_arity finds a registered native by name and argument
 // count when the exact descriptor is unknown (public API arity dispatch).
 pub fn (mut vm Vm) lookup_native_chain_arity(rc &RuntimeClass, name string, arg_count int) ?NativeFn {
-	vm.natives_sync.lock()
+	vm.inner.natives_sync.lock()
 	prefix := '${rc.name}.${name}('
 	mut found := ?NativeFn(none)
-	for k, f in vm.natives {
+	for k, f in vm.inner.natives {
 		if !k.starts_with(prefix) {
 			continue
 		}
@@ -170,7 +170,7 @@ pub fn (mut vm Vm) lookup_native_chain_arity(rc &RuntimeClass, name string, arg_
 			}
 		}
 	}
-	vm.natives_sync.unlock()
+	vm.inner.natives_sync.unlock()
 	if f := found {
 		return f
 	}
@@ -203,8 +203,8 @@ pub fn (mut vm Vm) call_target(t MethodTarget, receiver ObjectRef, args []JavaVa
 	if m.access & acc_static != 0 {
 		vm.ensure_initialized(mut rc, mut ts)!
 	}
-	if ts.depth >= vm.config.max_frames {
-		return vm.throw_java(mut ts, 'java/lang/StackOverflowError', 'stack depth exceeded ${vm.config.max_frames}')
+	if ts.depth >= vm.inner.config.max_frames {
+		return vm.throw_java(mut ts, 'java/lang/StackOverflowError', 'stack depth exceeded ${vm.inner.config.max_frames}')
 	}
 	if m.code.len == 0 {
 		return vm.call_method_native(t, receiver, args, mut ts)
@@ -321,6 +321,16 @@ pub fn (mut vm Vm) cp_resolved(mut rc &RuntimeClass, idx u16) !&ResolvedCpEntry 
 		.string {
 			entry.kind = CpResolvedKind.string_const
 			entry.val = vm.intern_units(c.units)!
+		}
+		.invoke_dynamic, .dynamic {
+			// indy dispatch uses vm.inner.call_sites; the entry carries the parsed
+			// descriptor for the type-state verifier
+			entry.kind = CpResolvedKind.method
+			md := parse_method_descriptor(c.desc)!
+			entry.md = md
+			entry.ret_kind = md.ret_kind
+			entry.name = c.s
+			entry.desc = c.desc
 		}
 		.class {
 			entry.kind = CpResolvedKind.class_mirror

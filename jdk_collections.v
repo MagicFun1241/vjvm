@@ -150,11 +150,11 @@ pub struct SynthField {
 
 // add_synth registers an extra synthesized JDK class at runtime.
 pub fn (mut vm Vm) add_synth(name string, super_c string, fields []SynthField) {
-	if name in vm.synth_classes {
+	if name in vm.inner.synth_classes {
 		return
 	}
-	vm.synth_classes[name] = super_c
-	vm.synth_fields[name] = fields
+	vm.inner.synth_classes[name] = super_c
+	vm.inner.synth_fields[name] = fields
 }
 
 fn (mut vm Vm) register_objects_natives() {
@@ -860,10 +860,10 @@ fn (mut vm Vm) register_collections_natives() ! {
 		mut l := o.jlist or { []JavaValue{} }
 		// deterministic shuffle using xorshift on rand_state
 		for i := l.len - 1; i > 0; i-- {
-			vm.rand_state ^= vm.rand_state << 13
-			vm.rand_state ^= vm.rand_state >> 7
-			vm.rand_state ^= vm.rand_state << 17
-			j := int(vm.rand_state % u64(i + 1))
+			vm.inner.rand_state ^= vm.inner.rand_state << 13
+			vm.inner.rand_state ^= vm.inner.rand_state >> 7
+			vm.inner.rand_state ^= vm.inner.rand_state << 17
+			j := int(vm.inner.rand_state % u64(i + 1))
 			l[i], l[j] = l[j], l[i]
 		}
 		o.jlist = l

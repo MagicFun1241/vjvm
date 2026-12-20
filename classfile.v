@@ -81,6 +81,24 @@ pub mut:
 	line int
 }
 
+// VTypeInfo is one verification_type_info entry (JVMS 4.7.4):
+// tags 0 top, 1 int, 2 float, 3 double, 4 long, 5 null, 6 uninit_this,
+// 7 object (cls = resolved class name), 8 uninit (cls = 'pc:<offset>').
+pub struct VTypeInfo {
+pub mut:
+	tag u8
+	cls string
+}
+
+// StackMapFrame is a decoded StackMapTable frame; offset is absolute
+// bytecode offset.
+pub struct StackMapFrame {
+pub mut:
+	offset int
+	locals []VTypeInfo
+	stack  []VTypeInfo
+}
+
 pub struct MethodInfo {
 pub mut:
 	access     u16
@@ -93,6 +111,7 @@ pub mut:
 	handlers   []ExceptionHandler
 	lines      []LineEntry
 	throws     []string
+	smframes   []StackMapFrame
 }
 
 pub struct BootstrapMethod {
@@ -492,12 +511,26 @@ fn parse_class_body(mut r Reader, cp []Constant, major u16) !JavaClass {
 			n := int(r.u4()!)
 			body := r.bytes(n)!
 			if an == 'Code' {
-				ci := parse_code(body, cp)!
+				// initial locals for StackMapTable chaining: receiver (for
+				// instance methods) + descriptor args, compact form
+				mut initial_locals := []VTypeInfo{}
+				if macc & acc_static == 0 {
+					if mname == '<init>' {
+						initial_locals << VTypeInfo{ tag: 6 }
+					} else {
+						initial_locals << VTypeInfo{ tag: 7, cls: class_name }
+					}
+				}
+				for ai, kd in desc.arg_kinds {
+					initial_locals << vti_from_kind(kd, descriptor_internal_name(desc.args[ai]))
+				}
+				ci := parse_code(body, cp, initial_locals)!
 				m.max_stack = ci.max_stack
 				m.max_locals = ci.max_locals
 				m.code = ci.code
 				m.handlers = ci.handlers
 				m.lines = ci.lines
+				m.smframes = ci.smframes
 			} else if an == 'Exceptions' {
 				mut q := Reader{ data: body }
 				for _ in 0 .. int(q.u2()!) {
@@ -582,9 +615,114 @@ mut:
 	code       []u8
 	handlers   []ExceptionHandler
 	lines      []LineEntry
+	smframes   []StackMapFrame
 }
 
-fn parse_code(body []u8, cp []Constant) !CodeInfo {
+// parse_vtype decodes one verification_type_info entry (9 forms).
+fn parse_vtype(mut q Reader, cp []Constant) !VTypeInfo {
+	tag := q.u1()!
+	mut vt := VTypeInfo{ tag: tag }
+	match tag {
+		7 {
+			// object: cpool index of a Class entry
+			vt.cls = cp_class(cp, q.u2()!)!
+		}
+		8 {
+			// uninitialized(new_object): store the new-opcode offset
+			vt.cls = 'pc:${q.u2()!}'
+		}
+		0, 1, 2, 3, 4, 5, 6 {}
+		else {
+			return VmError{ kind: .format, message: 'bad verification_type_info tag ${tag}', offset: -1 }
+		}
+	}
+	return vt
+}
+
+// parse_stackmap decodes the StackMapTable attribute body into absolute-offset
+// frames. Offset chaining: the first frame's offset IS its offset_delta;
+// later frames add delta+1 (JVMS 4.7.4).
+// vti_from_kind maps a descriptor kind to a verification_type_info entry
+// (compact: long/double are one entry).
+fn vti_from_kind(k ValueKind, cls string) VTypeInfo {
+	return match k {
+		.int, .boolean, .byte, .char, .short { VTypeInfo{ tag: 1 } }
+		.long { VTypeInfo{ tag: 4 } }
+		.float { VTypeInfo{ tag: 2 } }
+		.double { VTypeInfo{ tag: 3 } }
+		.reference { VTypeInfo{ tag: 7, cls: cls } }
+		else { VTypeInfo{ tag: 0 } }
+	}
+}
+
+fn parse_stackmap(body []u8, cp []Constant, initial_locals []VTypeInfo) ![]StackMapFrame {
+	mut q := Reader{ data: body }
+	count := int(q.u2()!)
+	mut frames := []StackMapFrame{cap: count}
+	mut prev_offset := -1
+	mut running_locals := initial_locals.clone()
+	// frame offset: the first frame's offset IS its delta; later frames are
+	// previous + delta + 1 (JVMS 4.7.4)
+	next_offset := fn (prev int, delta int) int {
+		return if prev < 0 { delta } else { prev + delta + 1 }
+	}
+	for _ in 0 .. count {
+		ftype := q.u1()!
+		mut fr := StackMapFrame{}
+		if ftype < 64 {
+			// same_frame: locals unchanged
+			fr.offset = next_offset(prev_offset, int(ftype))
+			fr.locals = running_locals.clone()
+		} else if ftype < 128 {
+			// same_locals_1_stack_item: one stack item, locals unchanged
+			fr.offset = next_offset(prev_offset, int(ftype) - 64)
+			fr.locals = running_locals.clone()
+			fr.stack << parse_vtype(mut q, cp)!
+		} else if ftype >= 248 && ftype <= 250 {
+			// chop_frame k = 251 - type: remove k trailing locals
+			k := 251 - int(ftype)
+			fr.offset = next_offset(prev_offset, int(q.u2()!))
+			if k > running_locals.len {
+				return VmError{ kind: .format, message: 'chop_frame removes ${k} of ${running_locals.len} locals', offset: -1 }
+			}
+			running_locals = running_locals[..running_locals.len - k].clone()
+			fr.locals = running_locals.clone()
+		} else if ftype == 251 {
+			// same_frame_extended: locals unchanged
+			fr.offset = next_offset(prev_offset, int(q.u2()!))
+			fr.locals = running_locals.clone()
+		} else if ftype < 255 {
+			// append_frame k = type - 251: add k trailing locals
+			k := int(ftype) - 251
+			fr.offset = next_offset(prev_offset, int(q.u2()!))
+			for _ in 0 .. k {
+				running_locals << parse_vtype(mut q, cp)!
+			}
+			fr.locals = running_locals.clone()
+		} else {
+			// full_frame: locals REPLACED with the declared list
+			fr.offset = next_offset(prev_offset, int(q.u2()!))
+			nlocals := int(q.u2()!)
+			running_locals = []VTypeInfo{cap: nlocals}
+			for _ in 0 .. nlocals {
+				running_locals << parse_vtype(mut q, cp)!
+			}
+			fr.locals = running_locals.clone()
+			nstack := int(q.u2()!)
+			for _ in 0 .. nstack {
+				fr.stack << parse_vtype(mut q, cp)!
+			}
+		}
+		prev_offset = fr.offset
+		frames << fr
+	}
+	return frames
+}
+
+fn parse_code(body []u8, cp []Constant, initial_locals []VTypeInfo) !CodeInfo {
+	$if debug_cp ? {
+		eprintln('parse_code: body=${body.len} initial=${initial_locals.len}')
+	}
 	mut q := Reader{ data: body }
 	mut ci := CodeInfo{ max_stack: int(q.u2()!), max_locals: int(q.u2()!) }
 	clen := int(q.u4()!)
@@ -598,7 +736,7 @@ fn parse_code(body []u8, cp []Constant) !CodeInfo {
 		catch_type := if catch_idx == 0 { '' } else { cp_class(cp, catch_idx)! }
 		ci.handlers << ExceptionHandler{ start_pc: start, end_pc: end, handler_pc: handler, catch_type: catch_type }
 	}
-	// code attributes: LineNumberTable only
+	// code attributes: LineNumberTable + StackMapTable
 	for _ in 0 .. int(q.u2()!) {
 		an := (cp_utf8(cp, q.u2()!)!).s
 		n := int(q.u4()!)
@@ -609,6 +747,8 @@ fn parse_code(body []u8, cp []Constant) !CodeInfo {
 				line := int(lq.u2()!)
 				ci.lines << LineEntry{ pc: pc, line: line }
 			}
+		} else if an == 'StackMapTable' {
+			ci.smframes = parse_stackmap(q.bytes(n)!, cp, initial_locals)!
 		} else {
 			q.skip(n)!
 		}

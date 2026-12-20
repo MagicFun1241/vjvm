@@ -81,17 +81,17 @@ pub fn units_key(units []u16) string {
 // --------------------------------------------------------------------------
 
 pub fn (mut vm Vm) alloc_instance(class_name string, slot_count int) !ObjectRef {
-	if vm.objects.len >= int(vm.config.max_heap_objects) {
-		return VmError{ kind: .runtime, message: 'heap object limit exceeded (${vm.config.max_heap_objects})', offset: -1 }
+	if vm.inner.objects.len >= int(vm.inner.config.max_heap_objects) {
+		return VmError{ kind: .runtime, message: 'heap object limit exceeded (${vm.inner.config.max_heap_objects})', offset: -1 }
 	}
-	vm.heap_sync.lock()
+	vm.inner.heap_sync.lock()
 	defer {
-		vm.heap_sync.unlock()
+		vm.inner.heap_sync.unlock()
 	}
-	id := vm.next_object
-	vm.next_object++
+	id := vm.inner.next_object
+	vm.inner.next_object++
 	o := &HeapObject{ kind: .instance, class_name: class_name, slots: []JavaValue{len: slot_count, init: zero_value(.int)} }
-	vm.objects[id] = o
+	vm.inner.objects[id] = o
 	return ObjectRef{ id: id }
 }
 
@@ -100,17 +100,17 @@ pub fn (mut vm Vm) alloc_array(elem_kind ValueKind, elem_desc string, len int) !
 	if len < 0 {
 		return VmError{ kind: .runtime, message: 'negative array size ${len}', offset: -1 }
 	}
-	if vm.objects.len + 1 >= int(vm.config.max_heap_objects) {
-		return VmError{ kind: .runtime, message: 'heap object limit exceeded (${vm.config.max_heap_objects})', offset: -1 }
+	if vm.inner.objects.len + 1 >= int(vm.inner.config.max_heap_objects) {
+		return VmError{ kind: .runtime, message: 'heap object limit exceeded (${vm.inner.config.max_heap_objects})', offset: -1 }
 	}
-	vm.heap_sync.lock()
+	vm.inner.heap_sync.lock()
 	defer {
-		vm.heap_sync.unlock()
+		vm.inner.heap_sync.unlock()
 	}
-	id := vm.next_object
-	vm.next_object++
+	id := vm.inner.next_object
+	vm.inner.next_object++
 	o := &HeapObject{ kind: .array, class_name: '[${elem_desc}', elem_kind: elem_kind, elem_desc: elem_desc, arr: []JavaValue{len: len, init: zero_value(elem_kind)} }
-	vm.objects[id] = o
+	vm.inner.objects[id] = o
 	return ObjectRef{ id: id }
 }
 
@@ -133,36 +133,36 @@ pub fn (mut vm Vm) alloc_string_uninterned(units []u16) !ObjectRef {
 // equal reference. Lock order: intern_sync < heap_sync.
 pub fn (mut vm Vm) intern_units(units []u16) !ObjectRef {
 	key := units_key(units)
-	vm.intern_sync.lock()
+	vm.inner.intern_sync.lock()
 	defer {
-		vm.intern_sync.unlock()
+		vm.inner.intern_sync.unlock()
 	}
-	if r := vm.interned[key] {
+	if r := vm.inner.interned[key] {
 		return r
 	}
-	if vm.objects.len >= int(vm.config.max_heap_objects) {
+	if vm.inner.objects.len >= int(vm.inner.config.max_heap_objects) {
 		return VmError{ kind: .runtime, message: 'heap object limit exceeded', offset: -1 }
 	}
-	vm.heap_sync.lock()
-	id := vm.next_object
-	vm.next_object++
+	vm.inner.heap_sync.lock()
+	id := vm.inner.next_object
+	vm.inner.next_object++
 	o := &HeapObject{ kind: .string, class_name: 'java/lang/String', units: units.clone() }
-	vm.objects[id] = o
-	vm.heap_sync.unlock()
-	vm.interned[key] = ObjectRef{ id: id }
+	vm.inner.objects[id] = o
+	vm.inner.heap_sync.unlock()
+	vm.inner.interned[key] = ObjectRef{ id: id }
 	return ObjectRef{ id: id }
 }
 
 // alloc_class_mirror creates the java/lang/Class instance for a class.
 pub fn (mut vm Vm) alloc_class_mirror(class_name string) !ObjectRef {
-	vm.heap_sync.lock()
+	vm.inner.heap_sync.lock()
 	defer {
-		vm.heap_sync.unlock()
+		vm.inner.heap_sync.unlock()
 	}
-	id := vm.next_object
-	vm.next_object++
+	id := vm.inner.next_object
+	vm.inner.next_object++
 	o := &HeapObject{ kind: .class_mirror, class_name: 'java/lang/Class', mirror_of: class_name }
-	vm.objects[id] = o
+	vm.inner.objects[id] = o
 	return ObjectRef{ id: id }
 }
 
@@ -172,11 +172,11 @@ pub fn (vm &Vm) heap(r ObjectRef) !&HeapObject {
 	if r.id == 0 {
 		return VmError{ kind: .runtime, message: 'null reference', offset: -1 }
 	}
-	vm.heap_sync.rlock()
+	vm.inner.heap_sync.rlock()
 	defer {
-		vm.heap_sync.runlock()
+		vm.inner.heap_sync.runlock()
 	}
-	return vm.objects[r.id] or {
+	return vm.inner.objects[r.id] or {
 		return VmError{ kind: .runtime, message: 'stale object reference ${r.id}', offset: -1 }
 	}
 }

@@ -24,7 +24,15 @@ pub mut:
 	stdin_hook       ?fn () ?string
 }
 
+// Vm is a thin wrapper around the heap-shared VmState: V copies `mut vm Vm`
+// value receivers at method boundaries, so ALL mutable state lives behind the
+// inner pointer to stay shared across calls and threads.
 pub struct Vm {
+pub mut:
+	inner &VmState
+}
+
+pub struct VmState {
 pub mut:
 	config         VmConfig
 	loader         &ClassLoader
@@ -59,7 +67,7 @@ pub mut:
 // new_vm builds a Vm: loads the classpath, registers builtins, creates the main thread state.
 pub fn new_vm(config VmConfig) !&Vm {
 	loader := new_loader(config.class_path)!
-	mut vm := &Vm{
+	inner := &VmState{
 		main_thread:    unsafe { nil }
 		config:         config
 		loader:         loader
@@ -86,12 +94,13 @@ pub fn new_vm(config VmConfig) !&Vm {
 		synths_built:   map[string]bool{}
 		stopwatch:      time.new_stopwatch(time.StopWatchOptions{})
 	}
+	mut vm := &Vm{ inner: inner }
 	vm.register_builtins_core()!
 	vm.register_builtins_string()!
 	vm.register_builtins_collections()!
 	tref := vm.alloc_instance('java/lang/Thread', 0)!
 	ts := vm.new_thread_state(tref)!
-	vm.main_thread = ts
+	vm.inner.main_thread = ts
 	return vm
 }
 
@@ -118,7 +127,7 @@ pub fn (mut vm Vm) invoke(class_name string, method string, desc string, args []
 	}
 	if !have {
 		if nf := vm.lookup_native_chain(rc, method, desc) {
-			mut ts := vm.main_thread
+			mut ts := vm.inner.main_thread
 			mut ctx := vm.native_context(mut ts, null_ref)
 			return nf(mut vm, mut ctx, args) or { return normalize_uncaught(err) }
 		}
@@ -133,7 +142,7 @@ pub fn (mut vm Vm) invoke(class_name string, method string, desc string, args []
 	} else {
 		args
 	}
-	mut ts := vm.main_thread
+	mut ts := vm.inner.main_thread
 	r := vm.call_target(t, recv, cargs, mut ts) or { return normalize_uncaught(err) }
 	return r
 }
@@ -145,19 +154,19 @@ pub fn (mut vm Vm) invoke_main(class_name string, args []string) ! {
 	t := vm.resolve_static_method(rc, 'main', '([Ljava/lang/String;)V') or {
 		return VmError{ kind: .linkage, message: 'no main([Ljava/lang/String;)V in ${class_name}', offset: -1 }
 	}
-	vm.ensure_initialized(mut rc, mut vm.main_thread)!
+	vm.ensure_initialized(mut rc, mut vm.inner.main_thread)!
 	arr := vm.alloc_array(.reference, 'Ljava/lang/String;', args.len)!
 	mut o := vm.heap(arr)!
 	for i, a in args {
 		o.arr[i] = reference_value(vm.intern_units(string_to_units(a))!)
 	}
-	mut ts := vm.main_thread
+	mut ts := vm.inner.main_thread
 	vm.call_target(t, null_ref, [reference_value(arr)], mut ts) or {
 		return normalize_uncaught(err)
 	}
 	vm.join_user_threads()
-	if vm.exited {
-		return VmError{ kind: .exit, message: 'System.exit(${vm.exit_code})', exit_code: vm.exit_code, offset: -1 }
+	if vm.inner.exited {
+		return VmError{ kind: .exit, message: 'System.exit(${vm.inner.exit_code})', exit_code: vm.inner.exit_code, offset: -1 }
 	}
 }
 
@@ -167,12 +176,12 @@ pub fn (mut vm Vm) call_method(r ObjectRef, name string, args []JavaValue) !Java
 	o := vm.heap(r)!
 	rc := vm.resolve_class(o.class_name)!
 	if found := vm.find_callable_by_arity(rc, name, args.len) {
-		mut ts := vm.main_thread
+		mut ts := vm.inner.main_thread
 		return vm.call_target(found, r, args, mut ts) or { return normalize_uncaught(err) }
 	}
 	// native fallback
 	if nf := vm.lookup_native_chain_arity(rc, name, args.len) {
-		mut ts := vm.main_thread
+		mut ts := vm.inner.main_thread
 		mut ctx := vm.native_context(mut ts, r)
 		return nf(mut vm, mut ctx, args) or { return normalize_uncaught(err) }
 	}
@@ -214,7 +223,7 @@ pub fn (mut vm Vm) get_static(class_name string, field string) !JavaValue {
 	mut rc := vm.resolve_class(class_name)!
 	for i, e in rc.static_layout {
 		if e.name == field {
-			vm.ensure_initialized(mut rc, mut vm.main_thread)!
+			vm.ensure_initialized(mut rc, mut vm.inner.main_thread)!
 			return rc.statics[i]
 		}
 	}
@@ -226,7 +235,7 @@ pub fn (mut vm Vm) set_static(class_name string, field string, v JavaValue) ! {
 	mut rc := vm.resolve_class(class_name)!
 	for i, e in rc.static_layout {
 		if e.name == field {
-			vm.ensure_initialized(mut rc, mut vm.main_thread)!
+			vm.ensure_initialized(mut rc, mut vm.inner.main_thread)!
 			rc.statics[i] = v
 			return
 		}
@@ -245,7 +254,7 @@ pub fn (vm &Vm) class_of(r ObjectRef) !string {
 // --------------------------------------------------------------------------
 
 pub fn (mut vm Vm) write_stdout(s string) {
-	if sink := vm.config.sink_stdout {
+	if sink := vm.inner.config.sink_stdout {
 		sink(vm, s)
 	} else {
 		print(s)
@@ -254,7 +263,7 @@ pub fn (mut vm Vm) write_stdout(s string) {
 
 // write_stderr routes to sink_stderr or the host stderr.
 pub fn (mut vm Vm) write_stderr(s string) {
-	if sink := vm.config.sink_stderr {
+	if sink := vm.inner.config.sink_stderr {
 		sink(vm, s)
 	} else {
 		eprint(s)
@@ -263,7 +272,7 @@ pub fn (mut vm Vm) write_stderr(s string) {
 
 // read_line_stdin reads via stdin_hook or the host stdin.
 pub fn (mut vm Vm) read_line_stdin() ?string {
-	if hook := vm.config.stdin_hook {
+	if hook := vm.inner.config.stdin_hook {
 		return hook()
 	}
 	line := os.get_line()
@@ -315,23 +324,23 @@ fn file_name_start(class_name string) int {
 
 // system_exit records the JVM exit code (JVMS exit semantics).
 pub fn (mut vm Vm) system_exit(code int) {
-	vm.exited = true
-	vm.exit_code = code
+	vm.inner.exited = true
+	vm.inner.exit_code = code
 }
 
 fn (mut vm Vm) join_user_threads() {
 	for {
 		mut alive := false
-		vm.threads_sync.lock()
-		for _, t in vm.threads {
-			if t.terminated || t.daemon || t.id == vm.main_thread.id {
+		vm.inner.threads_sync.lock()
+		for _, t in vm.inner.threads {
+			if t.terminated || t.daemon || t.id == vm.inner.main_thread.id {
 				continue
 			}
 			if t.started && !t.terminated {
 				alive = true
 			}
 		}
-		vm.threads_sync.unlock()
+		vm.inner.threads_sync.unlock()
 		if !alive {
 			return
 		}

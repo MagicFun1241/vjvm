@@ -1203,3 +1203,11 @@ fn (mut vm Vm) build_multi_array(desc string, counts []i64, depth int) !ObjectRe
 	}
 	return ref
 }
+
+fn vtype_dbg(vm &Vm, v JavaValue) string {
+	if v.kind == .reference {
+		o := vm.heap(v.ref) or { return 'ref(${v.ref.id})' }
+		return 'ref(${v.ref.id}:${o.class_name})'
+	}
+	return v.kind.str()
+}

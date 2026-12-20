@@ -174,17 +174,17 @@ fn (mut vm Vm) bootstrap_object_methods(rc &RuntimeClass, bm BootstrapMethod, na
 pub fn (mut vm Vm) execute_indy(rc &RuntimeClass, method_key string, at int, c Constant, args []JavaValue, mut ts &ThreadState) !JavaValue {
 	desc := parse_method_descriptor(c.desc)!
 	key := '${rc.name}#${method_key}#${at}'
-	vm.callsites_sync.lock()
+	vm.inner.callsites_sync.lock()
 	mut site := ?&CallSite(none)
-	site = vm.call_sites[key] or { none }
-	vm.callsites_sync.unlock()
+	site = vm.inner.call_sites[key] or { none }
+	vm.inner.callsites_sync.unlock()
 	if s := site {
 		return vm.run_callsite(s, args, mut ts)
 	}
 	s := vm.bootstrap_callsite(rc, c.a, c.s, desc)!
-	vm.callsites_sync.lock()
-	vm.call_sites[key] = s
-	vm.callsites_sync.unlock()
+	vm.inner.callsites_sync.lock()
+	vm.inner.call_sites[key] = s
+	vm.inner.callsites_sync.unlock()
 	return vm.run_callsite(s, args, mut ts)
 }
 

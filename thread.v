@@ -38,16 +38,16 @@ pub mut:
 
 // monitor_for returns (creating if needed) the monitor for an object.
 fn (mut vm Vm) monitor_for(r ObjectRef) !&Monitor {
-	vm.monitors_sync.lock()
+	vm.inner.monitors_sync.lock()
 	defer {
-		vm.monitors_sync.unlock()
+		vm.inner.monitors_sync.unlock()
 	}
-	if m := vm.monitors[r.id] {
+	if m := vm.inner.monitors[r.id] {
 		return m
 	}
 	mu := sync.new_mutex()
 	m := &Monitor{ mu: mu, cond: sync.new_cond(mu) }
-	vm.monitors[r.id] = m
+	vm.inner.monitors[r.id] = m
 	return m
 }
 
@@ -183,17 +183,17 @@ pub fn (mut vm Vm) monitor_notify(r ObjectRef, mut ts &ThreadState, all bool) ! 
 // --------------------------------------------------------------------------
 
 pub fn (mut vm Vm) new_thread_state(thread_ref ObjectRef) !&ThreadState {
-	vm.threads_sync.lock()
-	id := vm.next_thread_id
-	vm.next_thread_id++
-	vm.threads_sync.unlock()
+	vm.inner.threads_sync.lock()
+	id := vm.inner.next_thread_id
+	vm.inner.next_thread_id++
+	vm.inner.threads_sync.unlock()
 	ts := &ThreadState{ id: id, vm: vm, thread_ref: thread_ref }
-	vm.threads_sync.lock()
-	vm.threads[id] = ts
+	vm.inner.threads_sync.lock()
+	vm.inner.threads[id] = ts
 	if thread_ref.id != 0 {
-		vm.thread_by_ref[thread_ref.id] = ts
+		vm.inner.thread_by_ref[thread_ref.id] = ts
 	}
-	vm.threads_sync.unlock()
+	vm.inner.threads_sync.unlock()
 	return ts
 }
 
@@ -241,35 +241,35 @@ fn thread_entry(vmp &Vm, tsid u64) bool {
 // run_thread_body_by_id looks up the thread state (mutable binding from the
 // map) and runs its Java body.
 fn (mut vm Vm) run_thread_body_by_id(tsid u64) ! {
-	vm.threads_sync.lock()
-	mut ts := vm.threads[tsid] or {
-		vm.threads_sync.unlock()
+	vm.inner.threads_sync.lock()
+	mut ts := vm.inner.threads[tsid] or {
+		vm.inner.threads_sync.unlock()
 		return VmError{ kind: .runtime, message: 'thread state ${tsid} missing', offset: -1 }
 	}
-	vm.threads_sync.unlock()
+	vm.inner.threads_sync.unlock()
 	vm.run_thread_body(mut ts)!
 }
 
 fn (mut vm Vm) finish_thread(tsid u64) {
-	vm.threads_sync.lock()
-	mut ts := vm.threads[tsid] or {
-		vm.threads_sync.unlock()
+	vm.inner.threads_sync.lock()
+	mut ts := vm.inner.threads[tsid] or {
+		vm.inner.threads_sync.unlock()
 		return
 	}
 	ts.terminated = true
-	vm.threads_sync.unlock()
+	vm.inner.threads_sync.unlock()
 	if ts.thread_ref.id != 0 {
 		vm.monitor_notify(ts.thread_ref, mut ts, true) or {}
 	}
 }
 
 fn vm_print_uncaught_by_id(vmp &Vm, tsid u64, err IError) {
-	vmp.threads_sync.lock()
-	mut ts := vmp.threads[tsid] or {
-		vmp.threads_sync.unlock()
+	vmp.inner.threads_sync.lock()
+	mut ts := vmp.inner.threads[tsid] or {
+		vmp.inner.threads_sync.unlock()
 		return
 	}
-	vmp.threads_sync.unlock()
+	vmp.inner.threads_sync.unlock()
 	vmp.print_uncaught(mut ts, err)
 }
 
@@ -324,9 +324,9 @@ pub fn (mut vm Vm) thread_interrupt(mut target &ThreadState) {
 // thread_join polls the target's terminated flag; interruptible.
 pub fn (mut vm Vm) thread_join(mut waiter &ThreadState, target_ref ObjectRef, timeout_ms i64) ! {
 	mut tts := ?&ThreadState(none)
-	vm.threads_sync.lock()
-	tts = vm.thread_by_ref[target_ref.id] or { none }
-	vm.threads_sync.unlock()
+	vm.inner.threads_sync.lock()
+	tts = vm.inner.thread_by_ref[target_ref.id] or { none }
+	vm.inner.threads_sync.unlock()
 	if t := tts {
 		deadline := if timeout_ms > 0 { time.now().unix_milli() + timeout_ms } else { i64(0) }
 		for {
@@ -351,17 +351,17 @@ pub fn (mut vm Vm) thread_state_of(r ObjectRef) ?&ThreadState {
 	if r.id == 0 {
 		return none
 	}
-	vm.threads_sync.lock()
+	vm.inner.threads_sync.lock()
 	defer {
-		vm.threads_sync.unlock()
+		vm.inner.threads_sync.unlock()
 	}
-	return vm.thread_by_ref[r.id] or { none }
+	return vm.inner.thread_by_ref[r.id] or { none }
 }
 
 // print_uncaught reports an uncaught Java exception on a worker thread.
 pub fn (mut vm Vm) print_uncaught(mut ts &ThreadState, err IError) {
 	msg := 'Exception in thread "${ts.id}" ${err.msg()}'
-	if sink := vm.config.sink_stderr {
+	if sink := vm.inner.config.sink_stderr {
 		sink(vm, msg)
 	} else {
 		eprintln(msg)
@@ -374,11 +374,11 @@ pub fn (mut vm Vm) thread_state_of_mut(r ObjectRef) ?&ThreadState {
 	if r.id == 0 {
 		return none
 	}
-	vm.threads_sync.lock()
+	vm.inner.threads_sync.lock()
 	defer {
-		vm.threads_sync.unlock()
+		vm.inner.threads_sync.unlock()
 	}
-	if ts := vm.thread_by_ref[r.id] {
+	if ts := vm.inner.thread_by_ref[r.id] {
 		return ts
 	}
 	return none
