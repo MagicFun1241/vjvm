@@ -1,4 +1,4 @@
-module vjvm
+module core
 
 // Type-state dataflow verifier (JVMS §4.10.1). Single linear pass over the
 // bytecode with declared-frame continuation: at every StackMapTable frame the
@@ -27,9 +27,9 @@ enum VTag {
 }
 
 struct VType {
-	tag  VTag
-	cls  string
-	upc  int
+	tag VTag
+	cls string
+	upc int
 }
 
 struct TsState {
@@ -464,4 +464,3 @@ pub fn (mut vm Vm) vm_verify_method_typestate(rc &RuntimeClass, m &MethodInfo) !
 		pc += adv
 	}
 }
-

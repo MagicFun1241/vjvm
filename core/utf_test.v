@@ -1,4 +1,4 @@
-module vjvm
+module core
 
 fn test_mutf8_decode() {
 	// plain ASCII

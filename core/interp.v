@@ -1,4 +1,4 @@
-module vjvm
+module core
 
 import math
 
@@ -115,7 +115,7 @@ fn (mut vm Vm) resolve_condy(jc JavaClass, c Constant) !JavaValue {
 	return VmError{ kind: .unsupported, message: 'condy bootstrap ${h.cls}.${h.s} is not supported', offset: -1 }
 }
 
-fn float_to_java_int(x f64) i64 {
+pub fn float_to_java_int(x f64) i64 {
 	if math.is_nan(x) {
 		return 0
 	}
@@ -128,7 +128,7 @@ fn float_to_java_int(x f64) i64 {
 	return i64(x)
 }
 
-fn float_to_java_long(x f64) i64 {
+pub fn float_to_java_long(x f64) i64 {
 	if math.is_nan(x) {
 		return 0
 	}
@@ -834,7 +834,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 					return e
 				}
 				vm.note_pc(f, mut ts)
-				r := vm.invoke_special_by_name(f.rc, ent.nrc or { return VmError{ kind: .linkage, message: "invokespecial on non-method constant", offset: f.at } }, ent.name, ent.desc, recv.ref, args, mut ts) or {
+				r := vm.invoke_special_by_name(f.rc, ent.nrc or { return VmError{ kind: .linkage, message: 'invokespecial on non-method constant', offset: f.at } }, ent.name, ent.desc, recv.ref, args, mut ts) or {
 					if vm.throw_in_frame(mut f, err, mut ts)! {
 						continue
 					}

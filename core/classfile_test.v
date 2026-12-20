@@ -1,4 +1,4 @@
-module vjvm
+module core
 
 // Build a minimal class file programmatically to exercise the parser.
 fn bytes_u16(v int) []u8 { return [u8(v >> 8), u8(v)] }

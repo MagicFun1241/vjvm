@@ -1,4 +1,4 @@
-module vjvm
+module core
 
 // UTF-16 <-> UTF-8 conversions. The Java universe keeps strings as []u16
 // (UTF-16 code units, lone surrogates allowed). Conversions to V strings
@@ -117,4 +117,12 @@ pub fn mutf8_decode(data []u8) []u16 {
 		}
 	}
 	return units
+}
+
+pub fn java_string_hash(units []u16) i64 {
+	mut h := i64(0)
+	for u in units {
+		h = jint(31 * h + i64(u))
+	}
+	return h
 }

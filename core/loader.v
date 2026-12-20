@@ -1,4 +1,4 @@
-module vjvm
+module core
 
 import os
 

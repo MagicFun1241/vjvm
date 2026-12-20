@@ -1,5 +1,4 @@
-module vjvm
-
+module core
 
 // ts_step applies one instruction's type transition, mutating st. Branch
 // targets were pre-collected by the caller. Any shape violation returns a
@@ -44,8 +43,12 @@ pub fn (mut vm Vm) ts_step(mut st TsState, rc &RuntimeClass, m &MethodInfo, pc i
 				.long { ts_push(mut st, VType{ tag: .vlong }) }
 				.double { ts_push(mut st, VType{ tag: .vdouble }) }
 				.class { ts_push(mut st, VType{ tag: .vobj, cls: 'java/lang/Class' }) }
-				.method_type { ts_push(mut st, VType{ tag: .vobj, cls: 'java/lang/invoke/MethodType' }) }
-				.method_handle { ts_push(mut st, VType{ tag: .vobj, cls: 'java/lang/invoke/MethodHandle' }) }
+				.method_type {
+					ts_push(mut st, VType{ tag: .vobj, cls: 'java/lang/invoke/MethodType' })
+				}
+				.method_handle {
+					ts_push(mut st, VType{ tag: .vobj, cls: 'java/lang/invoke/MethodHandle' })
+				}
 				.dynamic { ts_push(mut st, VType{ tag: .vobj, cls: 'java/lang/Object' }) }
 				else { return verr('ldc of constant kind ${c.kind} is not verifiable') }
 			}
@@ -270,21 +273,66 @@ pub fn (mut vm Vm) ts_step(mut st TsState, rc &RuntimeClass, m &MethodInfo, pc i
 			_ = ts_pop(mut st, VType{ tag: .vdouble }, ctx, at)!
 			ts_push(mut st, VType{ tag: .vdouble })
 		}
-		0x85 { ts_pop(mut st, ts_int(), ctx, at)!; ts_push(mut st, VType{ tag: .vlong }) } // i2l
-		0x86 { ts_pop(mut st, ts_int(), ctx, at)!; ts_push(mut st, VType{ tag: .vfloat }) } // i2f
-		0x87 { ts_pop(mut st, ts_int(), ctx, at)!; ts_push(mut st, VType{ tag: .vdouble }) } // i2d
-		0x88 { ts_pop(mut st, VType{ tag: .vlong }, ctx, at)!; ts_push(mut st, ts_int()) } // l2i
-		0x89 { ts_pop(mut st, VType{ tag: .vlong }, ctx, at)!; ts_push(mut st, VType{ tag: .vfloat }) } // l2f
-		0x8a { ts_pop(mut st, VType{ tag: .vlong }, ctx, at)!; ts_push(mut st, VType{ tag: .vdouble }) } // l2d
-		0x8b { ts_pop(mut st, VType{ tag: .vfloat }, ctx, at)!; ts_push(mut st, ts_int()) } // f2i
-		0x8c { ts_pop(mut st, VType{ tag: .vfloat }, ctx, at)!; ts_push(mut st, VType{ tag: .vlong }) } // f2l
-		0x8d { ts_pop(mut st, VType{ tag: .vfloat }, ctx, at)!; ts_push(mut st, VType{ tag: .vdouble }) } // f2d
-		0x8e { ts_pop(mut st, VType{ tag: .vdouble }, ctx, at)!; ts_push(mut st, ts_int()) } // d2i
-		0x8f { ts_pop(mut st, VType{ tag: .vdouble }, ctx, at)!; ts_push(mut st, VType{ tag: .vlong }) } // d2l
-		0x90 { ts_pop(mut st, VType{ tag: .vdouble }, ctx, at)!; ts_push(mut st, VType{ tag: .vfloat }) } // d2f
-		0x91 { ts_pop(mut st, ts_int(), ctx, at)!; ts_push(mut st, ts_int()) } // i2b
-		0x92 { ts_pop(mut st, ts_int(), ctx, at)!; ts_push(mut st, ts_int()) } // i2c
-		0x93 { ts_pop(mut st, ts_int(), ctx, at)!; ts_push(mut st, ts_int()) } // i2s
+		0x85 {
+			ts_pop(mut st, ts_int(), ctx, at)!
+			ts_push(mut st, VType{ tag: .vlong })
+		} // i2l
+		0x86 {
+			ts_pop(mut st, ts_int(), ctx, at)!
+			ts_push(mut st, VType{ tag: .vfloat })
+		} // i2f
+		0x87 {
+			ts_pop(mut st, ts_int(), ctx, at)!
+			ts_push(mut st, VType{ tag: .vdouble })
+		} // i2d
+		0x88 {
+			ts_pop(mut st, VType{ tag: .vlong }, ctx, at)!
+			ts_push(mut st, ts_int())
+		} // l2i
+		0x89 {
+			ts_pop(mut st, VType{ tag: .vlong }, ctx, at)!
+			ts_push(mut st, VType{ tag: .vfloat })
+		} // l2f
+		0x8a {
+			ts_pop(mut st, VType{ tag: .vlong }, ctx, at)!
+			ts_push(mut st, VType{ tag: .vdouble })
+		} // l2d
+		0x8b {
+			ts_pop(mut st, VType{ tag: .vfloat }, ctx, at)!
+			ts_push(mut st, ts_int())
+		} // f2i
+		0x8c {
+			ts_pop(mut st, VType{ tag: .vfloat }, ctx, at)!
+			ts_push(mut st, VType{ tag: .vlong })
+		} // f2l
+		0x8d {
+			ts_pop(mut st, VType{ tag: .vfloat }, ctx, at)!
+			ts_push(mut st, VType{ tag: .vdouble })
+		} // f2d
+		0x8e {
+			ts_pop(mut st, VType{ tag: .vdouble }, ctx, at)!
+			ts_push(mut st, ts_int())
+		} // d2i
+		0x8f {
+			ts_pop(mut st, VType{ tag: .vdouble }, ctx, at)!
+			ts_push(mut st, VType{ tag: .vlong })
+		} // d2l
+		0x90 {
+			ts_pop(mut st, VType{ tag: .vdouble }, ctx, at)!
+			ts_push(mut st, VType{ tag: .vfloat })
+		} // d2f
+		0x91 {
+			ts_pop(mut st, ts_int(), ctx, at)!
+			ts_push(mut st, ts_int())
+		} // i2b
+		0x92 {
+			ts_pop(mut st, ts_int(), ctx, at)!
+			ts_push(mut st, ts_int())
+		} // i2c
+		0x93 {
+			ts_pop(mut st, ts_int(), ctx, at)!
+			ts_push(mut st, ts_int())
+		} // i2s
 		0x94 { // lcmp
 			_ = ts_pop(mut st, VType{ tag: .vlong }, ctx, at)!
 			_ = ts_pop(mut st, VType{ tag: .vlong }, ctx, at)!
@@ -484,19 +532,43 @@ pub fn (mut vm Vm) ts_step(mut st TsState, rc &RuntimeClass, m &MethodInfo, pc i
 				0x15, 0x16, 0x17, 0x18, 0x19 {
 					n := read_u2(at + 2)
 					match wop {
-						0x15 { vm.ts_locals_check(st, n, ts_int(), ctx, at)!; ts_push(mut st, ts_int()) }
-						0x16 { vm.ts_locals_check(st, n, VType{ tag: .vlong }, ctx, at)!; ts_push(mut st, VType{ tag: .vlong }) }
-						0x17 { vm.ts_locals_check(st, n, VType{ tag: .vfloat }, ctx, at)!; ts_push(mut st, VType{ tag: .vfloat }) }
-						0x18 { vm.ts_locals_check(st, n, VType{ tag: .vdouble }, ctx, at)!; ts_push(mut st, VType{ tag: .vdouble }) }
-						else { vm.ts_locals_check(st, n, VType{ tag: .vobj, cls: 'java/lang/Object' }, ctx, at)!; ts_push(mut st, st.locals[n]) }
+						0x15 {
+							vm.ts_locals_check(st, n, ts_int(), ctx, at)!
+							ts_push(mut st, ts_int())
+						}
+						0x16 {
+							vm.ts_locals_check(st, n, VType{ tag: .vlong }, ctx, at)!
+							ts_push(mut st, VType{ tag: .vlong })
+						}
+						0x17 {
+							vm.ts_locals_check(st, n, VType{ tag: .vfloat }, ctx, at)!
+							ts_push(mut st, VType{ tag: .vfloat })
+						}
+						0x18 {
+							vm.ts_locals_check(st, n, VType{ tag: .vdouble }, ctx, at)!
+							ts_push(mut st, VType{ tag: .vdouble })
+						}
+						else {
+							vm.ts_locals_check(st, n, VType{ tag: .vobj, cls: 'java/lang/Object' }, ctx, at)!
+							ts_push(mut st, st.locals[n])
+						}
 					}
 				}
 				0x36, 0x37, 0x38, 0x39, 0x3a {
 					n := read_u2(at + 2)
 					match wop {
-						0x37 { ts_pop(mut st, VType{ tag: .vlong }, ctx, at)!; ts_locals_check_store(mut st, n, VType{ tag: .vlong }, ctx, at)! }
-						0x39 { ts_pop(mut st, VType{ tag: .vdouble }, ctx, at)!; ts_locals_check_store(mut st, n, VType{ tag: .vdouble }, ctx, at)! }
-						else { ts_pop(mut st, ts_int(), ctx, at)!; ts_locals_check_store(mut st, n, ts_int(), ctx, at)! }
+						0x37 {
+							ts_pop(mut st, VType{ tag: .vlong }, ctx, at)!
+							ts_locals_check_store(mut st, n, VType{ tag: .vlong }, ctx, at)!
+						}
+						0x39 {
+							ts_pop(mut st, VType{ tag: .vdouble }, ctx, at)!
+							ts_locals_check_store(mut st, n, VType{ tag: .vdouble }, ctx, at)!
+						}
+						else {
+							ts_pop(mut st, ts_int(), ctx, at)!
+							ts_locals_check_store(mut st, n, ts_int(), ctx, at)!
+						}
 					}
 				}
 				0x84 {
@@ -532,5 +604,3 @@ fn (mut vm Vm) rc_is_instance_checked(cls string, target string) bool {
 	orc := vm.resolve_class(cls) or { return true }
 	return vm.rc_is_instance(orc, target)
 }
-
-

@@ -1,4 +1,4 @@
-module vjvm
+module core
 
 import sync
 
@@ -54,16 +54,16 @@ pub:
 
 pub struct ResolvedCpEntry {
 pub mut:
-	kind      CpResolvedKind
-	ft        ?FieldTarget   // field / static_field
-	mt        ?MethodTarget  // method (named-class target)
-	mic       ?&InlineCache  // monomorphic inline cache for virtual dispatch
-	val       ?ObjectRef     // string_const / class_mirror
-	md        ?MethodDesc    // parsed descriptor of the referenced method
-	ret_kind  ?ValueKind
-	nrc       ?&RuntimeClass // named class of a method reference
-	name      string
-	desc      string
+	kind     CpResolvedKind
+	ft       ?FieldTarget  // field / static_field
+	mt       ?MethodTarget // method (named-class target)
+	mic      ?&InlineCache // monomorphic inline cache for virtual dispatch
+	val      ?ObjectRef    // string_const / class_mirror
+	md       ?MethodDesc   // parsed descriptor of the referenced method
+	ret_kind ?ValueKind
+	nrc      ?&RuntimeClass // named class of a method reference
+	name     string
+	desc     string
 }
 
 @[heap]
@@ -478,4 +478,59 @@ pub fn (mut vm Vm) cp_constant_value(jc JavaClass, idx u16) !JavaValue {
 			return VmError{ kind: .format, message: 'bad ConstantValue kind ${c.kind}', offset: -1 }
 		}
 	}
+}
+
+fn (mut vm Vm) known_synth_class(name string) bool {
+	return name in vm.inner.synth_by_name
+}
+
+// synth_runtime_class builds (once) the runtime class for a synthesized JDK
+// type and registers it in vm.inner.classes.
+pub fn (mut vm Vm) synth_runtime_class(name string) !&RuntimeClass {
+	vm.inner.classes_sync.rlock()
+	if rc := vm.inner.classes[name] {
+		vm.inner.classes_sync.runlock()
+		return rc
+	}
+	vm.inner.classes_sync.runlock()
+	if c := vm.inner.synth_by_name[name] {
+		return vm.build_jdk_class(c)
+	}
+	return VmError{ kind: .linkage, message: 'class not found: ${name}', offset: -1 }
+}
+
+// build_jdk_class materializes a registered JdkClass into a runtime class.
+fn (mut vm Vm) build_jdk_class(c JdkClass) !&RuntimeClass {
+	mut jc := JavaClass{ name: c.name, super_name: c.super_c, major: 61, synthetic: true }
+	if c.is_iface {
+		jc.access = acc_public | acc_interface | acc_abstract
+	} else {
+		jc.access = acc_public | acc_super
+	}
+	for f in c.fields {
+		kind := field_descriptor_kind(f.desc) or { ValueKind.reference }
+		access := if f.is_static { acc_public | acc_static } else { acc_public }
+		jc.fields << FieldInfo{ access: access, name: f.name, descriptor: f.desc, kind: kind }
+	}
+	jc.interfaces = c.ifaces.clone()
+	rc := vm.build_runtime_class(mut jc)!
+	vm.inner.classes_sync.lock()
+	defer {
+		vm.inner.classes_sync.unlock()
+	}
+	if existing := vm.inner.classes[c.name] {
+		return existing
+	}
+	vm.inner.classes[c.name] = rc
+	return rc
+}
+
+pub fn (mut vm Vm) set_static_slot_rc(mut rc &RuntimeClass, name string, v JavaValue) ! {
+	for i, e in rc.static_layout {
+		if e.name == name {
+			rc.statics[i] = v
+			return
+		}
+	}
+	return VmError{ kind: .runtime, message: 'static ${name} missing on ${rc.name}', offset: -1 }
 }

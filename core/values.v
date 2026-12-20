@@ -1,4 +1,4 @@
-module vjvm
+module core
 
 // Value model. JavaValue is a tagged scalar/reference union. long and double
 // occupy two operand-stack/local slots (JVM category 2) inside frames but are

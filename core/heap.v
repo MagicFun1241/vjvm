@@ -1,4 +1,4 @@
-module vjvm
+module core
 
 // Heap object model. Objects are &HeapObject (stable under the tracing GC)
 // stored in a Vm-owned table keyed by id; ObjectRef is the public opaque
@@ -153,6 +153,12 @@ pub fn (mut vm Vm) intern_units(units []u16) !ObjectRef {
 	return ObjectRef{ id: id }
 }
 
+// class_mirror resolves a class and returns its java/lang/Class mirror ref.
+pub fn (mut vm Vm) class_mirror(name string) !ObjectRef {
+	rc := vm.resolve_class(name)!
+	return rc.mirror
+}
+
 // alloc_class_mirror creates the java/lang/Class instance for a class.
 pub fn (mut vm Vm) alloc_class_mirror(class_name string) !ObjectRef {
 	vm.inner.heap_sync.lock()
@@ -209,4 +215,246 @@ pub fn (vm &Vm) units_of(r ObjectRef) ![]u16 {
 pub fn (vm &Vm) class_name_of(r ObjectRef) string {
 	o := vm.heap(r) or { return '<invalid>' }
 	return o.class_name
+}
+
+pub fn (mut vm Vm) map_key_encode(mut ts &ThreadState, v JavaValue) !MapKey {
+	if is_null(v) {
+		return MapKey{ enc: 'K:null', hash: jint(0) }
+	}
+	if v.kind != .reference {
+		enc := '${v.kind}:${v.i}'
+		return MapKey{ enc: enc, hash: java_string_hash(string_to_units(enc)) }
+	}
+	o := vm.heap(v.ref)!
+	if o.kind == .string {
+		enc := 'S:${units_key(o.units)}'
+		return MapKey{ enc: enc, hash: java_string_hash(o.units) }
+	}
+	// user key: hashCode/equals go through dispatch
+	h := vm.java_hash_value('Ljava/lang/Object;', v, mut ts)!
+	return MapKey{ enc: '', hash: jint(h) }
+}
+
+pub struct MapKey {
+pub mut:
+	enc  string
+	hash i64
+}
+
+pub fn (mut vm Vm) map_key_eq(mut ts &ThreadState, a MapKey, ka JavaValue, b MapEntry) !bool {
+	if a.enc.len > 0 || b.key_enc.len > 0 {
+		return a.enc == b.key_enc
+	}
+	if ka.ref.id == b.key.id {
+		return true
+	}
+	return vm.component_equals('Ljava/lang/Object;', reference_value(b.key), ka, mut ts)!
+}
+
+pub struct MapEntryOpt {
+pub mut:
+	found bool
+	entry MapEntry
+}
+
+pub fn (mut vm Vm) jmap_get_entry(mut ts &ThreadState, m &JavaMap, key JavaValue) !MapEntryOpt {
+	mk := vm.map_key_encode(mut ts, key)!
+	if mk.enc.len > 0 {
+		bucket := m.buckets[mk.hash] or { return MapEntryOpt{} }
+		for e in bucket {
+			if e.key_enc == mk.enc {
+				return MapEntryOpt{ found: true, entry: e }
+			}
+		}
+		return MapEntryOpt{}
+	}
+	bucket := m.buckets[mk.hash] or { return MapEntryOpt{} }
+	for e in bucket {
+		if vm.map_key_eq(mut ts, mk, key, e)! {
+			return MapEntryOpt{ found: true, entry: e }
+		}
+	}
+	return MapEntryOpt{}
+}
+
+pub fn (mut vm Vm) jmap_put(mut ts &ThreadState, mut m &JavaMap, key JavaValue, val JavaValue) !JavaValue {
+	mk := vm.map_key_encode(mut ts, key)!
+	mut bucket := m.buckets[mk.hash] or { []MapEntry{} }
+	for i, e in bucket {
+		if (mk.enc.len > 0 && e.key_enc == mk.enc) || (mk.enc.len == 0 && vm.map_key_eq(mut ts, mk, key, e)!) {
+			old := e.val
+			bucket[i].val = val.ref
+			m.buckets[mk.hash] = bucket
+			return reference_value(old)
+		}
+	}
+	bucket << MapEntry{ key_enc: mk.enc, key: key.ref, val: val.ref }
+	m.buckets[mk.hash] = bucket
+	m.size++
+	m.mod_count++
+	return null_value()
+}
+
+pub fn (mut vm Vm) jmap_remove(mut ts &ThreadState, mut m &JavaMap, key JavaValue) !JavaValue {
+	mk := vm.map_key_encode(mut ts, key)!
+	mut bucket := m.buckets[mk.hash] or { return null_value() }
+	for i, e in bucket {
+		if (mk.enc.len > 0 && e.key_enc == mk.enc) || (mk.enc.len == 0 && vm.map_key_eq(mut ts, mk, key, e)!) {
+			old := e.val
+			bucket.delete(i)
+			m.buckets[mk.hash] = bucket
+			m.size--
+			m.mod_count++
+			return reference_value(old)
+		}
+	}
+	return null_value()
+}
+
+pub fn (mut vm Vm) jmap_of(r ObjectRef) !&JavaMap {
+	mut o := vm.heap(r)!
+	if o.jmap != none {
+		return o.jmap or { return VmError{ kind: .runtime, message: 'bad map state', offset: -1 } }
+	}
+	m := &JavaMap{ buckets: map[i64][]MapEntry{} }
+	o.jmap = m
+	return m
+}
+
+pub fn (mut vm Vm) jlist_of(r ObjectRef) ![]JavaValue {
+	mut o := vm.heap(r)!
+	if o.jlist != none {
+		return o.jlist or { []JavaValue{} }
+	}
+	o.jlist = []JavaValue{}
+	return o.jlist or { []JavaValue{} }
+}
+
+pub fn (mut vm Vm) jlist_append(r ObjectRef, v JavaValue) ! {
+	mut o := vm.heap(r)!
+	mut l := o.jlist or { []JavaValue{} }
+	l << v
+	o.jlist = l
+}
+
+pub fn (mut vm Vm) jlist_set(r ObjectRef, i int, v JavaValue) ! {
+	mut o := vm.heap(r)!
+	mut l := o.jlist or { []JavaValue{} }
+	if i < 0 || i >= l.len {
+		return VmError{ kind: .runtime, message: 'list set out of bounds', offset: -1 }
+	}
+	l[i] = v
+	o.jlist = l
+}
+
+pub fn (mut vm Vm) jlist_remove_at(r ObjectRef, i int) ! {
+	mut o := vm.heap(r)!
+	mut l := o.jlist or { []JavaValue{} }
+	if i < 0 || i >= l.len {
+		return VmError{ kind: .runtime, message: 'list remove out of bounds', offset: -1 }
+	}
+	l.delete(i)
+	o.jlist = l
+}
+
+pub fn (mut vm Vm) jlist_clear(r ObjectRef) ! {
+	mut o := vm.heap(r)!
+	o.jlist = []JavaValue{}
+}
+
+pub fn (mut vm Vm) new_list_iterator(target ObjectRef) !JavaValue {
+	ref := vm.alloc_instance('java/util/ArrayList$Itr', 0)!
+	mut o := vm.heap(ref)!
+	o.jiter = IterState{ kind: .list, target: target, index: 0, mod_count: 0 }
+	return reference_value(ref)
+}
+
+pub fn (mut vm Vm) jlist_has(r ObjectRef) bool {
+	o := vm.heap(r) or { return false }
+	return o.jlist != none
+}
+
+pub fn (mut vm Vm) iter_state(r ObjectRef) !IterState {
+	o := vm.heap(r)!
+	return o.jiter or { VmError{ kind: .runtime, message: 'iterator state missing', offset: -1 } }
+}
+
+pub fn (mut vm Vm) iter_has_next(mut st IterState) !bool {
+	match st.kind {
+		.list {
+			l := vm.jlist_of(st.target)!
+			return st.index < l.len
+		}
+		.map_keys, .map_values {
+			m := vm.jmap_of(st.target)!
+			return st.index < m.size
+		}
+		.map_entries {
+			m := vm.jmap_of(st.target)!
+			return st.index < m.size
+		}
+	}
+}
+
+pub fn (mut vm Vm) iter_next(r ObjectRef, mut ts &ThreadState) !JavaValue {
+	mut o := vm.heap(r)!
+	mut st := o.jiter or {
+		return VmError{ kind: .runtime, message: 'iterator state missing', offset: -1 }
+	}
+	match st.kind {
+		.list {
+			l := vm.jlist_of(st.target)!
+			if st.index >= l.len {
+				return vm.throw_java(mut ts, 'java/util/NoSuchElementException', 'iterator exhausted')
+			}
+			v := l[st.index]
+			st.index++
+			o.jiter = st
+			return v
+		}
+		else {
+			m := vm.jmap_of(st.target)!
+			// walk buckets in order
+			mut seen := 0
+			for _, bucket in m.buckets {
+				for e in bucket {
+					if seen == st.index {
+						st.index++
+						o.jiter = st
+						return match st.kind {
+							.map_keys { reference_value(e.key) }
+							.map_values { reference_value(e.val) }
+							else { reference_value(e.key) }
+						}
+					}
+					seen++
+				}
+			}
+			return vm.throw_java(mut ts, 'java/util/NoSuchElementException', 'iterator exhausted')
+		}
+	}
+}
+
+pub fn (mut vm Vm) heap_by_id(id u64) !&HeapObject {
+	return vm.heap(ObjectRef{ id: id })
+}
+
+pub fn (mut vm Vm) inst_slot(rc &RuntimeClass, r ObjectRef, key string) !JavaValue {
+	o := vm.heap(r)!
+	s := rc.field_slot[key] or {
+		return VmError{ kind: .runtime, message: 'field ${key} missing on ${rc.name}', offset: -1 }
+	}
+	return o.slots[s]
+}
+
+pub fn (mut vm Vm) set_inst_slot(rc &RuntimeClass, r ObjectRef, key string, v JavaValue) ! {
+	mut o := vm.heap(r)!
+	s := rc.field_slot[key] or {
+		return VmError{ kind: .runtime, message: 'field ${key} missing on ${rc.name}', offset: -1 }
+	}
+	o.slots[s] = v
+}
+
+pub fn (mut vm Vm) new_java_string(units []u16) !JavaValue {
+	return reference_value(vm.alloc_string_uninterned(units)!)
 }

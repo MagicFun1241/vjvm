@@ -1,4 +1,4 @@
-module vjvm
+module core
 
 // invokedynamic support: bootstrap-method resolution and call-site caching
 // (JVMS 5.4.3.5). Covers what javac 17 emits: StringConcatFactory,
@@ -401,7 +401,7 @@ fn (mut vm Vm) execute_object_methods(site &CallSite, args []JavaValue, mut ts &
 	}
 }
 
-fn simple_name(name string) string {
+pub fn simple_name(name string) string {
 	for i := name.len - 1; i >= 0; i-- {
 		if name[i] == `/` {
 			return name[i + 1..]

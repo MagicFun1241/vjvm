@@ -1,4 +1,4 @@
-module vjvm
+module core
 
 // Invocation, exception dispatch and native glue. The interpreter loop
 // (interp.v) calls into this file for every invoke and every thrown error.
@@ -296,7 +296,11 @@ pub fn (mut vm Vm) cp_resolved(mut rc &RuntimeClass, idx u16) !&ResolvedCpEntry 
 		.field {
 			target_rc := vm.resolve_class(c.cls)!
 			ft := vm.resolve_field(target_rc, c.s, c.desc)!
-			entry.kind = if ft.is_static { CpResolvedKind.static_field } else { CpResolvedKind.field }
+			entry.kind = if ft.is_static {
+				CpResolvedKind.static_field
+			} else {
+				CpResolvedKind.field
+			}
 			entry.ft = ft
 		}
 		.method, .interface_method {

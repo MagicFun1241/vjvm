@@ -1,4 +1,4 @@
-module vjvm
+module core
 
 // little-endian writers (ZIP byte order)
 fn z_u16(v int) []u8 { return [u8(v), u8(v >> 8)] }

@@ -1,4 +1,4 @@
-module vjvm
+module core
 
 fn test_value_constructors() {
 	assert int_value(3).i == 3
