@@ -246,6 +246,9 @@ pub fn parse_method_descriptor(desc string) !MethodDesc {
 	}
 	i++
 	ret_start := i
+	if i >= desc.len {
+		return VmError{ kind: .format, message: 'missing return type in ${desc}', offset: -1 }
+	}
 	ret_c := desc[i]
 	if ret_c == `V` {
 		d.ret = 'V'

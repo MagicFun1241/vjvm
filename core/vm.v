@@ -56,7 +56,9 @@ pub mut:
 	main_thread    &ThreadState
 	rand_state     u64
 	stopwatch      time.StopWatch
-	synth_by_name  map[string]JdkClass
+	synth_by_name  map[string]&JdkClass
+	regex_cache    map[string]&Regex
+	streams        map[u64]&StreamData
 	exited         bool
 	exit_code      int
 }
@@ -88,7 +90,7 @@ pub fn new_vm_state(config VmConfig) !&Vm {
 		threads:        map[u64]&ThreadState{}
 		thread_by_ref:  map[u64]&ThreadState{}
 		next_thread_id: 1
-		synth_by_name:  map[string]JdkClass{}
+		synth_by_name:  map[string]&JdkClass{}
 		stopwatch:      time.new_stopwatch(time.StopWatchOptions{})
 	}
 	return &Vm{ inner: inner }

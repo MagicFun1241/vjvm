@@ -152,6 +152,10 @@ in `core/registry.v`.
 | `jdk/io.v` | System, PrintStream, InputStream |
 | `jdk/thread.v` | Thread natives |
 | `jdk/collections.v` | ArrayList, HashMap, HashSet, iterators, Objects, Arrays, Collections |
+| `jdk/reflect.v` | java.lang.reflect: Method/Field/Constructor/Modifier, Method.invoke, Constructor.newInstance |
+| `jdk/anno.v` | runtime annotation read-back (getAnnotation/isAnnotationPresent/getAnnotations) |
+| `jdk/regex.v` | java.util.regex Pattern/Matcher over the core backtracking engine (`core/regex.v`) |
+| `jdk/stream.v` | lazy Stream/IntStream/LongStream/DoubleStream, Optional family, Collectors |
 | `cmd/vjvm` | CLI runner |
 
 ### Registering JDK classes

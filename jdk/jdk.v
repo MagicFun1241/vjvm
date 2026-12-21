@@ -12,4 +12,8 @@ pub fn register_builtins(mut vm core.Vm) ! {
 	register_io(mut vm)
 	register_thread(mut vm)!
 	register_collections(mut vm)!
+	register_regex(mut vm)
+	register_reflect(mut vm)
+	register_anno(mut vm)
+	register_stream(mut vm)
 }

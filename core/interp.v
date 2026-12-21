@@ -857,7 +857,9 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				}
 				mut mt := ?MethodTarget(none)
 				if t := ent.mt {
-					if t.m.access & acc_static == 0 {
+					// synthetic native declarations carry no acc_static; only
+					// enforce the check for real bytecode methods
+					if t.m.access & acc_static == 0 && t.m.code.len > 0 {
 						return VmError{ kind: .linkage, message: 'invokestatic on non-static method ${t.rc.name}.${t.m.name}', offset: f.at }
 					}
 					mt = t
@@ -909,7 +911,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 					return e
 				}
 				o := vm.heap(recv.ref)!
-				r := vm.invoke_virtual_dispatch(recv.ref, o.class_name, ent, ent.name, ent.desc, args, mut ts) or {
+				r := vm.invoke_interface_or_virtual(recv.ref, o.class_name, ent, ent.name, ent.desc, args, mut ts) or {
 					if vm.throw_in_frame(mut f, err, mut ts)! {
 						continue
 					}

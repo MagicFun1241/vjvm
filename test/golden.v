@@ -19,6 +19,10 @@ const golden_classes = [
 	'Thr',
 	'Probe',
 	'At',
+	'Reg',
+	'Refl',
+	'Ann',
+	'Strm',
 ]
 
 struct RunOut {

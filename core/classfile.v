@@ -59,12 +59,13 @@ pub mut:
 
 pub struct FieldInfo {
 pub mut:
-	access     u16
-	name       string
-	descriptor string
-	kind       ValueKind
-	has_const  bool
-	const_cp   u16
+	access      u16
+	name        string
+	descriptor  string
+	kind        ValueKind
+	annotations []AnnotationData
+	has_const   bool
+	const_cp    u16
 }
 
 pub struct ExceptionHandler {
@@ -101,17 +102,19 @@ pub mut:
 
 pub struct MethodInfo {
 pub mut:
-	access     u16
-	name       string
-	descriptor string
-	desc       MethodDesc
-	code       []u8
-	max_stack  int
-	max_locals int
-	handlers   []ExceptionHandler
-	lines      []LineEntry
-	throws     []string
-	smframes   []StackMapFrame
+	access       u16
+	name         string
+	descriptor   string
+	desc         MethodDesc
+	annotations  []AnnotationData
+	anno_default ?&AnnValue
+	code         []u8
+	max_stack    int
+	max_locals   int
+	handlers     []ExceptionHandler
+	lines        []LineEntry
+	throws       []string
+	smframes     []StackMapFrame
 }
 
 pub struct BootstrapMethod {
@@ -135,6 +138,7 @@ pub mut:
 	fields            []FieldInfo
 	methods           []MethodInfo
 	interfaces        []string
+	annotations       []AnnotationData
 	major             u16
 	nest_host         string
 	permitted         []string
@@ -177,6 +181,9 @@ fn cp_utf8(c []Constant, index u16) !Constant {
 
 fn cp_class(c []Constant, index u16) !string {
 	if int(index) >= c.len || c[index].kind != .class {
+		kind := if int(index) < c.len { c[index].kind.str() } else { 'oob' }
+		eprint('DBG cp_class fail ${index} kind=${kind}
+')
 		return VmError{ kind: .format, message: 'constant ${index} is not Class', offset: -1 }
 	}
 	return c[index].s
@@ -486,17 +493,20 @@ fn parse_class_body(mut r Reader, cp []Constant, major u16) !JavaClass {
 		kind := field_descriptor_kind(fdesc)!
 		mut has_const := false
 		mut const_cp := u16(0)
+		mut fanns := []AnnotationData{}
 		for _ in 0 .. int(r.u2()!) {
 			an := (cp_utf8(cp, r.u2()!)!).s
 			n := int(r.u4()!)
 			if an == 'ConstantValue' && n == 2 {
 				has_const = true
 				const_cp = r.u2()!
+			} else if an == 'RuntimeVisibleAnnotations' {
+				fanns = parse_annotations(r.bytes(n)!, cp)!
 			} else {
 				r.skip(n)!
 			}
 		}
-		fields << FieldInfo{ access: facc, name: fname, descriptor: fdesc, kind: kind, has_const: has_const, const_cp: const_cp }
+		fields << FieldInfo{ access: facc, name: fname, descriptor: fdesc, kind: kind, annotations: fanns, has_const: has_const, const_cp: const_cp }
 	}
 	// methods
 	mut methods := []MethodInfo{}
@@ -536,6 +546,10 @@ fn parse_class_body(mut r Reader, cp []Constant, major u16) !JavaClass {
 				for _ in 0 .. int(q.u2()!) {
 					m.throws << cp_class(cp, q.u2()!)!
 				}
+			} else if an == 'RuntimeVisibleAnnotations' {
+				m.annotations = parse_annotations(body, cp)!
+			} else if an == 'AnnotationDefault' {
+				m.anno_default = parse_annotation_default(body, cp)!
 			}
 		}
 		methods << m
@@ -553,6 +567,9 @@ fn parse_class_body(mut r Reader, cp []Constant, major u16) !JavaClass {
 			'SourceFile' {
 				mut q := Reader{ data: body }
 				jc.source_file = (cp_utf8(cp, q.u2()!)!).s
+			}
+			'RuntimeVisibleAnnotations' {
+				jc.annotations = parse_annotations(body, cp)!
 			}
 			'Signature' {
 				mut q := Reader{ data: body }

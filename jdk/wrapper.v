@@ -10,6 +10,7 @@ import vjvm.core
 struct WrapperShape {
 	cls        string
 	prim       string
+	prim_name  string
 	unbox      string
 	value_desc string
 }
@@ -19,14 +20,14 @@ struct WrapperShape {
 // heap allocation, so they register an init hook instead of statics.
 fn register_wrapper_shapes(mut vm core.Vm) {
 	specs := [
-		WrapperShape{ cls: 'java/lang/Integer', prim: 'I', unbox: 'intValue', value_desc: 'I' },
-		WrapperShape{ cls: 'java/lang/Long', prim: 'J', unbox: 'longValue', value_desc: 'J' },
-		WrapperShape{ cls: 'java/lang/Short', prim: 'S', unbox: 'shortValue', value_desc: 'S' },
-		WrapperShape{ cls: 'java/lang/Byte', prim: 'B', unbox: 'byteValue', value_desc: 'B' },
-		WrapperShape{ cls: 'java/lang/Float', prim: 'F', unbox: 'floatValue', value_desc: 'F' },
-		WrapperShape{ cls: 'java/lang/Double', prim: 'D', unbox: 'doubleValue', value_desc: 'D' },
-		WrapperShape{ cls: 'java/lang/Boolean', prim: 'Z', unbox: 'booleanValue', value_desc: 'Z' },
-		WrapperShape{ cls: 'java/lang/Character', prim: 'C', unbox: 'charValue', value_desc: 'C' },
+		WrapperShape{ cls: 'java/lang/Integer', prim: 'I', prim_name: 'int', unbox: 'intValue', value_desc: 'I' },
+		WrapperShape{ cls: 'java/lang/Long', prim: 'J', prim_name: 'long', unbox: 'longValue', value_desc: 'J' },
+		WrapperShape{ cls: 'java/lang/Short', prim: 'S', prim_name: 'short', unbox: 'shortValue', value_desc: 'S' },
+		WrapperShape{ cls: 'java/lang/Byte', prim: 'B', prim_name: 'byte', unbox: 'byteValue', value_desc: 'B' },
+		WrapperShape{ cls: 'java/lang/Float', prim: 'F', prim_name: 'float', unbox: 'floatValue', value_desc: 'F' },
+		WrapperShape{ cls: 'java/lang/Double', prim: 'D', prim_name: 'double', unbox: 'doubleValue', value_desc: 'D' },
+		WrapperShape{ cls: 'java/lang/Boolean', prim: 'Z', prim_name: 'boolean', unbox: 'booleanValue', value_desc: 'Z' },
+		WrapperShape{ cls: 'java/lang/Character', prim: 'C', prim_name: 'char', unbox: 'charValue', value_desc: 'C' },
 	]
 	for s in specs {
 		short_cls := s.cls[10..]
@@ -83,28 +84,98 @@ fn register_wrapper_shapes(mut vm core.Vm) {
 					'NaN':               core.float_value(f32(math.inf(1)) * f32(0.0))
 				}
 			}
-			'java/lang/Boolean' {
-				init_hook = fn (mut vm core.Vm, mut rc &core.RuntimeClass) ! {
-					f := vm.alloc_instance('java/lang/Boolean', 1)!
-					vm.heap(f)!.slots[0] = core.bool_value(false)
-					t := vm.alloc_instance('java/lang/Boolean', 1)!
-					vm.heap(t)!.slots[0] = core.bool_value(true)
-					vm.set_static_slot_rc(mut rc, 'FALSE', core.reference_value(f))!
-					vm.set_static_slot_rc(mut rc, 'TRUE', core.reference_value(t))!
-				}
-			}
-			else {}
 		}
+		// every wrapper exposes TYPE = the primitive Class mirror
+		prim := s.prim_name
+		mut hook := fn [prim] (mut vm core.Vm, mut rc &core.RuntimeClass) ! {
+			tm := vm.alloc_class_mirror(prim)!
+			vm.set_static_slot_rc(mut rc, 'TYPE', core.reference_value(tm))!
+		}
+		mut fields := [core.jdk_field('value', s.value_desc),
+			core.jdk_static_field('TYPE', 'Ljava/lang/Class;')]
+		if s.cls == 'java/lang/Boolean' {
+			fields << core.jdk_static_field('FALSE', 'Ljava/lang/Boolean;')
+			fields << core.jdk_static_field('TRUE', 'Ljava/lang/Boolean;')
+			hook = fn (mut vm core.Vm, mut rc &core.RuntimeClass) ! {
+				tm := vm.alloc_class_mirror('boolean')!
+				vm.set_static_slot_rc(mut rc, 'TYPE', core.reference_value(tm))!
+				f := vm.alloc_instance('java/lang/Boolean', 1)!
+				vm.heap(f)!.slots[0] = core.bool_value(false)
+				t := vm.alloc_instance('java/lang/Boolean', 1)!
+				vm.heap(t)!.slots[0] = core.bool_value(true)
+				vm.set_static_slot_rc(mut rc, 'FALSE', core.reference_value(f))!
+				vm.set_static_slot_rc(mut rc, 'TRUE', core.reference_value(t))!
+			}
+		}
+		init_hook = hook
 		vm.register_jdk_class(
 			name:    s.cls
 			super_c: 'java/lang/Number'
-			ifaces:  ['java/lang/Comparable']
-			fields:  [core.jdk_field('value', s.value_desc)]
+			ifaces:  ['java/lang/Comparable', 'java/io/Serializable']
+			fields:  fields
 			statics: statics
 			init:    init_hook
 		)
 	}
 	vm.register_jdk_class(core.jdk_class('java/lang/Number', 'java/lang/Object'))
+	register_wrapper_hash(mut vm)
+}
+
+// register_wrapper_hash adds value-based equals/hashCode for the wrappers —
+// without them, boxed keys in HashMap/HashSet use identity semantics.
+fn register_wrapper_hash(mut vm core.Vm) {
+	for s in wrapper_specs() {
+		spec := s
+		vm.register_native(spec.cls, 'hashCode', '()I',
+			fn [spec] (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+				rc := vm.resolve_class(spec.cls)!
+				v := vm.inst_slot(rc, ctx.receiver, 'value:${spec.value_desc}') or { core.int_value(0) }
+				if spec.value_desc == 'D' {
+					bits := math.f64_bits(v.f)
+					return core.int_value_i64(i64(u32(bits >> 32)) ^ i64(u32(bits)))
+				}
+				if spec.value_desc == 'F' {
+					return core.int_value_i64(i64(math.f32_bits(f32(v.f))))
+				}
+				if spec.value_desc == 'J' {
+					return core.int_value_i64((v.i & 0xFFFFFFFF) ^ ((v.i >> 32) & 0xFFFFFFFF))
+				}
+				return core.int_value_i64(v.i)
+			})
+		vm.register_native(spec.cls, 'equals', '(Ljava/lang/Object;)Z',
+			fn [spec] (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+				if core.is_null(args[0]) {
+					return core.bool_value(false)
+				}
+				o := vm.heap(args[0].ref)!
+				if o.class_name != spec.cls {
+					return core.bool_value(false)
+				}
+				rc := vm.resolve_class(spec.cls)!
+				mine := vm.inst_slot(rc, ctx.receiver, 'value:${spec.value_desc}') or { core.int_value(0) }
+				theirs := vm.inst_slot(rc, args[0].ref, 'value:${spec.value_desc}') or { core.int_value(0) }
+				if spec.value_desc == 'D' {
+					return core.bool_value(mine.f == theirs.f)
+				}
+				if spec.value_desc == 'F' {
+					return core.bool_value(f32(mine.f) == f32(theirs.f))
+				}
+				return core.bool_value(mine.i == theirs.i)
+			})
+	}
+}
+
+fn wrapper_specs() []WrapperShape {
+	return [
+		WrapperShape{ cls: 'java/lang/Integer', prim: 'I', prim_name: 'int', unbox: 'intValue', value_desc: 'I' },
+		WrapperShape{ cls: 'java/lang/Long', prim: 'J', prim_name: 'long', unbox: 'longValue', value_desc: 'J' },
+		WrapperShape{ cls: 'java/lang/Short', prim: 'S', prim_name: 'short', unbox: 'shortValue', value_desc: 'S' },
+		WrapperShape{ cls: 'java/lang/Byte', prim: 'B', prim_name: 'byte', unbox: 'byteValue', value_desc: 'B' },
+		WrapperShape{ cls: 'java/lang/Float', prim: 'F', prim_name: 'float', unbox: 'floatValue', value_desc: 'F' },
+		WrapperShape{ cls: 'java/lang/Double', prim: 'D', prim_name: 'double', unbox: 'doubleValue', value_desc: 'D' },
+		WrapperShape{ cls: 'java/lang/Boolean', prim: 'Z', prim_name: 'boolean', unbox: 'booleanValue', value_desc: 'Z' },
+		WrapperShape{ cls: 'java/lang/Character', prim: 'C', prim_name: 'char', unbox: 'charValue', value_desc: 'C' },
+	]
 }
 
 pub fn register_wrapper(mut vm core.Vm) ! {

@@ -325,29 +325,29 @@ fn register_string_natives(mut vm core.Vm) {
 			core.jdk_method('split', '(Ljava/lang/String;)[Ljava/lang/String;', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
 				units := vm.string_units(ctx.receiver)!
 				regex := vm.string_of_ref(args[0].ref)!
-				return java_string_split(mut vm, units, regex, 0)!
+				return java_string_split(mut vm, mut ctx.thread, units, regex, 0)!
 			}),
 			core.jdk_method('split', '(Ljava/lang/String;I)[Ljava/lang/String;', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
 				units := vm.string_units(ctx.receiver)!
 				regex := vm.string_of_ref(args[0].ref)!
-				return java_string_split(mut vm, units, regex, int(args[1].i))!
+				return java_string_split(mut vm, mut ctx.thread, units, regex, int(args[1].i))!
 			}),
 			core.jdk_method('matches', '(Ljava/lang/String;)Z', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
 				s := core.units_to_string(vm.string_units(ctx.receiver)!)
 				regex := vm.string_of_ref(args[0].ref)!
-				return core.bool_value(java_regex_fullmatch(s, regex))
+				return core.bool_value(re_fullmatch_string(mut vm, mut ctx.thread, s, regex)!)
 			}),
 			core.jdk_method('replaceAll', '(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
 				s := core.units_to_string(vm.string_units(ctx.receiver)!)
 				regex := vm.string_of_ref(args[0].ref)!
 				repl := vm.string_of_ref(args[1].ref)!
-				return vm.new_java_string(core.string_to_units(java_regex_replace_all(s, regex, repl)))!
+				return vm.new_java_string(core.string_to_units(re_replace_string(mut vm, mut ctx.thread, s, regex, repl, 0)!))!
 			}),
 			core.jdk_method('replaceFirst', '(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
 				s := core.units_to_string(vm.string_units(ctx.receiver)!)
 				regex := vm.string_of_ref(args[0].ref)!
 				repl := vm.string_of_ref(args[1].ref)!
-				return vm.new_java_string(core.string_to_units(java_regex_replace_first(s, regex, repl)))!
+				return vm.new_java_string(core.string_to_units(re_replace_string(mut vm, mut ctx.thread, s, regex, repl, 1)!))!
 			}),
 			core.jdk_method('getBytes', '()[B', fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
 				s := core.units_to_string(vm.string_units(ctx.receiver)!)
@@ -433,77 +433,15 @@ fn replace_units(a []u16, b []u16, c []u16) []u16 {
 	return out
 }
 
-// java_string_split: literal fast path for plain strings, regex fallback.
-fn java_string_split(mut vm core.Vm, units []u16, regex string, limit int) !core.JavaValue {
-	mut parts := [][]u16{}
-	if is_simple_regex(regex) {
-		sep := core.mutf8_decode(regex.bytes())
-		if sep.len == 0 {
-			return core.VmError{ kind: .runtime, message: 'empty split pattern', offset: -1 }
-		}
-		mut start := 0
-		mut i := 0
-		for i <= units.len - sep.len {
-			if units_match(units, sep, i) {
-				parts << units[start..i].clone()
-				start = i + sep.len
-				i = start
-			} else {
-				i++
-			}
-		}
-		parts << units[start..].clone()
-		// remove trailing empties when limit == 0
-		if limit == 0 {
-			for parts.len > 0 && parts[parts.len - 1].len == 0 {
-				parts.delete(parts.len - 1)
-			}
-		} else if limit > 0 {
-			// re-split respecting limit: keep at most limit-1 splits
-			parts = split_limited(units, sep, limit)
-		}
-	} else {
-		s := core.units_to_string(units)
-		str_parts := java_regex_split(s, regex, limit)
-		for p in str_parts {
-			parts << core.string_to_units(p)
-		}
-	}
+// java_string_split routes through the core regex engine (regex.v).
+fn java_string_split(mut vm core.Vm, mut ts &core.ThreadState, units []u16, regex string, limit int) !core.JavaValue {
+	parts := re_split_string(mut vm, mut ts, units, regex, limit)!
 	arr := vm.alloc_array(.reference, 'Ljava/lang/String;', parts.len)!
 	mut ao := vm.heap(arr)!
 	for i, p in parts {
 		ao.arr[i] = core.reference_value(vm.alloc_string_uninterned(p)!)
 	}
 	return core.reference_value(arr)
-}
-
-fn split_limited(units []u16, sep []u16, limit int) [][]u16 {
-	mut parts := [][]u16{}
-	mut start := 0
-	mut i := 0
-	for i <= units.len - sep.len && parts.len < limit - 1 {
-		if units_match(units, sep, i) {
-			parts << units[start..i].clone()
-			start = i + sep.len
-			i = start
-		} else {
-			i++
-		}
-	}
-	parts << units[start..].clone()
-	return parts
-}
-
-fn is_simple_regex(regex string) bool {
-	if regex == '' {
-		return false
-	}
-	for c in regex.bytes() {
-		if c in [`\\`, `[`, `]`, `(`, `)`, `{`, `}`, `*`, `+`, `?`, `|`, `^`, `$`, `.`] {
-			return false
-		}
-	}
-	return true
 }
 
 // --------------------------------------------------------------------------
@@ -711,273 +649,4 @@ fn java_string_get_bytes(mut vm core.Vm, s string) !core.JavaValue {
 		ao.arr[i] = core.int_value_i64(i64(i8(b)))
 	}
 	return core.reference_value(arr)
-}
-
-// java_regex_* delegate to a tiny regex engine subset (see jdk_regex section
-// in README): supports literal text and the most common operators.
-fn java_regex_fullmatch(s string, regex string) bool {
-	m := java_regex_compile(regex) or { return false }
-	return java_regex_matches_whole(m, s)
-}
-
-fn java_regex_matches_whole(m []RegexNode, s string) bool {
-	// try match at every start; require full consumption
-	for start := 0; start <= s.len; start++ {
-		if java_regex_match_len(m, s, start) == s.len {
-			return true
-		}
-	}
-	return false
-}
-
-fn java_regex_replace_all(s string, regex string, repl string) string {
-	return java_regex_replace_n(s, regex, repl, -1)
-}
-
-fn java_regex_replace_first(s string, regex string, repl string) string {
-	return java_regex_replace_n(s, regex, repl, 1)
-}
-
-fn java_regex_split(s string, regex string, limit int) []string {
-	m := java_regex_compile(regex) or {
-		return [s]
-	}
-	mut parts := []string{}
-	mut start := 0
-	mut i := 0
-	for i <= s.len {
-		end := java_regex_match_len(m, s, i)
-		if end > i {
-			parts << s[start..i]
-			start = end
-			i = end
-			if limit > 0 && parts.len == limit - 1 {
-				break
-			}
-		} else {
-			i++
-		}
-	}
-	parts << s[start..]
-	if limit == 0 {
-		for parts.len > 1 && parts[parts.len - 1] == '' {
-			parts.delete(parts.len - 1)
-		}
-	}
-	return parts
-}
-
-fn java_regex_replace_n(s string, regex string, repl string, maxn int) string {
-	m := java_regex_compile(regex) or { return s }
-	mut out := []u8{}
-	mut start := 0
-	mut i := 0
-	mut count := 0
-	for i <= s.len {
-		end := java_regex_match_len(m, s, i)
-		if end > i {
-			out << ...s[start..i].bytes()
-			out << ...repl.bytes()
-			start = end
-			i = end
-			count++
-			if maxn >= 0 && count >= maxn {
-				break
-			}
-		} else {
-			i++
-		}
-	}
-	out << ...s[start..].bytes()
-	return out.bytestr()
-}
-
-// --------------------------------------------------------------------------
-// Minimal regex engine: atoms = literal chars, '.', classes [...], escapes
-// \d \w \s; quantifiers *, +, ?, {n,m}; anchors ^ $. Grouping is not supported
-// (documented limitation; regex.pcre is planned as replacement).
-// --------------------------------------------------------------------------
-
-struct RegexNode {
-pub mut:
-	atom  u8 // 0 = any, 1 = literal, 2 = class, 3 = digit, 4 = word, 5 = space
-	ch    u8
-	class []u8
-	min   int
-	max   int // -1 = unbounded
-}
-
-fn java_regex_compile(regex string) ![]RegexNode {
-	mut nodes := []RegexNode{}
-	b := regex.bytes()
-	mut i := 0
-	for i < b.len {
-		c := b[i]
-		mut atom := RegexNode{ min: 1, max: 1 }
-		if c == `^` {
-			i++
-			nodes << RegexNode{ atom: 6, min: 0, max: 0 }
-			continue
-		}
-		if c == `$` {
-			i++
-			nodes << RegexNode{ atom: 7, min: 0, max: 0 }
-			continue
-		}
-		if c == `\\` {
-			if i + 1 >= b.len {
-				return error('trailing backslash')
-			}
-			i++
-			e := b[i]
-			atom.atom = match e {
-				`d` { 3 }
-				`w` { 4 }
-				`s` { 5 }
-				else { 1 }
-			}
-			atom.ch = e
-			i++
-		} else if c == `.` {
-			atom.atom = 0
-			i++
-		} else if c == `[` {
-			mut j := i + 1
-			mut set := []u8{}
-			mut neg := false
-			if j < b.len && b[j] == `^` {
-				neg = true
-				j++
-			}
-			for j < b.len && b[j] != `]` {
-				set << b[j]
-				j++
-			}
-			if j >= b.len {
-				return error('unterminated class')
-			}
-			atom.atom = 2
-			atom.class = set
-			atom.ch = if neg { u8(1) } else { u8(0) } // 1 = negated
-			i = j + 1
-		} else {
-			atom.atom = 1
-			atom.ch = c
-			i++
-		}
-		// quantifier
-		if i < b.len {
-			q := b[i]
-			if q == `*` {
-				atom.min = 0
-				atom.max = -1
-				i++
-			} else if q == `+` {
-				atom.min = 1
-				atom.max = -1
-				i++
-			} else if q == `?` {
-				atom.min = 0
-				atom.max = 1
-				i++
-			} else if q == `{` {
-				mut j := i + 1
-				mut min := 0
-				mut max := 0
-				mut have_max := false
-				for j < b.len && b[j] >= `0` && b[j] <= `9` {
-					min = min * 10 + int(b[j] - `0`)
-					j++
-				}
-				max = min
-				if j < b.len && b[j] == `,` {
-					j++
-					max = -1
-					if j < b.len && b[j] >= `0` && b[j] <= `9` {
-						max = 0
-						for j < b.len && b[j] >= `0` && b[j] <= `9` {
-							max = max * 10 + int(b[j] - `0`)
-							j++
-						}
-					}
-					have_max = true
-				}
-				if j >= b.len || b[j] != `}` || (!have_max && j >= b.len) {
-					return error('bad quantifier')
-				}
-				atom.min = min
-				atom.max = max
-				i = j + 1
-			}
-		}
-		nodes << atom
-	}
-	return nodes
-}
-
-fn regex_atom_match(n &RegexNode, c u8) bool {
-	match n.atom {
-		0 { return true }
-		1 { return c == n.ch }
-		2 {
-			in_set := n.class.contains(c)
-			return if n.ch == 1 { !in_set } else { in_set }
-		}
-		3 { return c >= `0` && c <= `9` }
-		4 {
-			return (c >= `a` && c <= `z`) || (c >= `A` && c <= `Z`) || (c >= `0` && c <= `9`) || c == `_`
-		}
-		5 { return c == ` ` || c == `\t` || c == `\n` || c == `\r` }
-		else { return false }
-	}
-}
-
-// java_regex_match_len tries to match all nodes starting at `start`, returns
-// the end index of the longest match, or -1.
-fn java_regex_match_len(nodes []RegexNode, s string, start int) int {
-	sb := s.bytes()
-	return regex_match_nodes(nodes, sb, start, 0)
-}
-
-fn regex_match_nodes(nodes []RegexNode, sb []u8, pos int, ni int) int {
-	if ni >= nodes.len {
-		return pos
-	}
-	n := &nodes[ni]
-	// anchors
-	if n.atom == 6 {
-		if pos != 0 {
-			return -1
-		}
-		return regex_match_nodes(nodes, sb, pos, ni + 1)
-	}
-	if n.atom == 7 {
-		if pos != sb.len {
-			return -1
-		}
-		return regex_match_nodes(nodes, sb, pos, ni + 1)
-	}
-	// greedy backtracking quantifier match
-	mut count := 0
-	mut p := pos
-	for n.max < 0 || count < n.max {
-		if p < sb.len && regex_atom_match(n, sb[p]) {
-			p++
-			count++
-		} else {
-			break
-		}
-	}
-	for count >= n.min {
-		r := regex_match_nodes(nodes, sb, p, ni + 1)
-		if r >= 0 {
-			return r
-		}
-		if count == 0 {
-			break
-		}
-		p--
-		count--
-	}
-	return -1
 }

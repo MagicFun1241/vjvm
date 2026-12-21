@@ -55,17 +55,16 @@ pub fn jdk_static_field(name string, desc string) JdkField {
 // build lazily at first resolution; `statics` and `init` apply at class
 // initialization (link.v runs init_hooks from ensure_initialized).
 pub fn (mut vm Vm) register_jdk_class(c JdkClass) {
-	if existing := vm.inner.synth_by_name[c.name] {
+	if mut existing := vm.inner.synth_by_name[c.name] {
 		// re-registration: keep the first shape/statics, merge extra methods
 		for m in c.methods {
 			vm.register_native(c.name, m.name, m.desc, m.f)
 		}
-		mut merged := existing
-		merged.methods << c.methods
-		vm.inner.synth_by_name[c.name] = merged
+		existing.methods << c.methods
 		return
 	}
-	vm.inner.synth_by_name[c.name] = c
+	mut stored := c
+	vm.inner.synth_by_name[c.name] = &stored
 	for m in c.methods {
 		vm.register_native(c.name, m.name, m.desc, m.f)
 	}

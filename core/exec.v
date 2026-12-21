@@ -130,6 +130,20 @@ pub fn (mut vm Vm) register_native(class_name string, method string, desc string
 		vm.inner.natives_sync.unlock()
 	}
 	vm.inner.natives['${class_name}.${method}${desc}'] = f
+	// keep the synthetic class declaration in sync so method resolution and
+	// reflection see registered natives as real members (declared at the
+	// registering class, so a subclass entry shadows a superclass stub)
+	if mut c := vm.inner.synth_by_name[class_name] {
+		mut dup := false
+		for m in c.methods {
+			if m.name == method && m.desc == desc {
+				dup = true
+			}
+		}
+		if !dup {
+			c.methods << JdkMethod{ name: method, desc: desc, f: f }
+		}
+	}
 }
 
 // lookup_native_chain walks the class chain for a registered native.
@@ -549,6 +563,61 @@ pub fn (mut vm Vm) invoke_virtual_dispatch(recv ObjectRef, cls_name string, e ?&
 	}
 	if mut entry := e {
 		// pure bytecode path — publish the inline cache for this site
+		entry.mic = &InlineCache{ recv: rc, target: t }
+	}
+	return vm.call_target(t, recv, args, mut ts)
+}
+
+// invoke_interface_or_virtual dispatches invokeinterface: the receiver's
+// class chain first (synthetic natives live on concrete classes), then the
+// interface hierarchy, then the native/lambda fallbacks.
+pub fn (mut vm Vm) invoke_interface_or_virtual(recv ObjectRef, cls_name string, e ?&ResolvedCpEntry, name string, desc string, args []JavaValue, mut ts &ThreadState) !JavaValue {
+	if entry := e {
+		if ic := entry.mic {
+			if ic.recv.name == cls_name {
+				return vm.call_target(ic.target, recv, args, mut ts)
+			}
+		}
+	}
+	rc := vm.resolve_class(cls_name)!
+	t := vm.resolve_method(rc, name, desc) or {
+		// interface default/abstract resolution over the receiver's ifaces
+		mut queue := []&RuntimeClass{}
+		for ifc in rc.interfaces {
+			queue << ifc
+		}
+		mut ift := ?MethodTarget(none)
+		for queue.len > 0 && ift == none {
+			ifc := queue[0]
+			queue = queue[1..]
+			if m := ifc.methods_by_key['${name}:${desc}'] {
+				ift = MethodTarget{ rc: ifc, m: m }
+			} else {
+				for sub in ifc.interfaces {
+					queue << sub
+				}
+			}
+		}
+		ift or {
+			if nf := vm.lookup_native_chain(rc, name, desc) {
+				return vm.call_native_fn(nf, recv, args, mut ts)
+			}
+			if lam := vm.lambda_of(recv) {
+				return vm.call_lambda(lam, args, mut ts)
+			}
+			return err
+		}
+	}
+	if t.m.code.len == 0 {
+		if nf := vm.lookup_native_chain(t.rc, name, desc) {
+			return vm.call_native_fn(nf, recv, args, mut ts)
+		}
+		if lam := vm.lambda_of(recv) {
+			return vm.call_lambda(lam, args, mut ts)
+		}
+		return vm.call_method_native(t, recv, args, mut ts)
+	}
+	if mut entry := e {
 		entry.mic = &InlineCache{ recv: rc, target: t }
 	}
 	return vm.call_target(t, recv, args, mut ts)

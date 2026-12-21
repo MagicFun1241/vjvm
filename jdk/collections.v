@@ -535,9 +535,9 @@ fn register_arrays_natives(mut vm core.Vm) ! {
 	}
 	// primitive sorts (insertion sort — fine for v1 workloads)
 	sorters := [
-		SorterSpec{ desc: '([I)', kind: SorterKind.ints },
-		SorterSpec{ desc: '([J)', kind: SorterKind.longs },
-		SorterSpec{ desc: '([D)', kind: SorterKind.doubles },
+		SorterSpec{ desc: '([I)V', kind: SorterKind.ints },
+		SorterSpec{ desc: '([J)V', kind: SorterKind.longs },
+		SorterSpec{ desc: '([D)V', kind: SorterKind.doubles },
 	]
 	for sd in sorters {
 		sk := sd.kind

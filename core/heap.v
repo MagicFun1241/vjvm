@@ -61,6 +61,78 @@ pub mut:
 	jiter      ?IterState
 	trace      ?[]FrameSnapshot
 	lambda     ?LambdaData
+	jmatch     ?&MatcherState
+}
+
+// Stream state for the lazy java.util.stream pipeline: a source (list ref,
+// primitive range, or generator) plus the ordered chain of intermediate
+// stages. Terminals drive a single pass; short-circuit terminals stop early.
+pub enum StreamKind {
+	ref
+	int_
+	long_
+	double_
+}
+
+pub enum StageKind {
+	filter
+	map
+	map_to
+	flat_map
+	distinct
+	sorted
+	sorted_cmp
+	peek
+	limit
+	skip
+	take_while
+	drop_while
+	boxed
+}
+
+pub struct StreamStage {
+pub mut:
+	kind StageKind
+	lam  ObjectRef // callback (lambda/Comparator); none for limit/skip
+	a    i64
+	b    i64
+}
+
+pub enum StreamSrcKind {
+	list
+	range
+	range_closed
+	iterate
+	generate
+	empty
+}
+
+pub struct StreamData {
+pub mut:
+	magic  u64
+	kind   StreamKind
+	src    StreamSrcKind
+	list   []JavaValue // materialized source elements (primitives stay raw)
+	seed   JavaValue   // iterate/generate seed
+	lam    ObjectRef   // iterate UnaryOperator / generate Supplier
+	lo     i64
+	hi     i64
+	stages []StreamStage
+}
+
+// MatcherState backs java.util.regex.Matcher instances: the compiled-pattern
+// key, the searched text, the current match and the find() scan position.
+pub struct MatcherState {
+pub mut:
+	pat        ObjectRef // the java/util/regex/Pattern instance
+	pat_key    string    // '<flags>:<pattern>' regex_cache key
+	text       []u16
+	start      int
+	end        int
+	caps       []int
+	pos        int
+	append_pos int
+	valid      bool
 }
 
 // is_string reports whether this object is a Java string.
@@ -155,6 +227,11 @@ pub fn (mut vm Vm) intern_units(units []u16) !ObjectRef {
 
 // class_mirror resolves a class and returns its java/lang/Class mirror ref.
 pub fn (mut vm Vm) class_mirror(name string) !ObjectRef {
+	if name.starts_with('[') {
+		// array classes have no runtime class record — a bare mirror carries
+		// the descriptor (getComponentType/getName work off mirror_of)
+		return vm.alloc_class_mirror(name)!
+	}
 	rc := vm.resolve_class(name)!
 	return rc.mirror
 }

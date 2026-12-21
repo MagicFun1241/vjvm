@@ -185,6 +185,14 @@ pub fn (mut vm Vm) resolve_class(name string) !&RuntimeClass {
 	}
 	vm.inner.classes_sync.runlock()
 
+	if !vm.known_synth_class(name) && name.starts_with('java/') {
+		mut via_idx := false
+		if _ := vm.inner.synth_by_name[name] {
+			via_idx = true
+		}
+		eprint('DBG no-synth ${name} sz=${vm.inner.synth_by_name.len} in=${name in vm.inner.synth_by_name} idx=${via_idx}
+')
+	}
 	if vm.known_synth_class(name) {
 		if rc := vm.synth_runtime_class(name) {
 			return rc
@@ -500,7 +508,7 @@ pub fn (mut vm Vm) synth_runtime_class(name string) !&RuntimeClass {
 }
 
 // build_jdk_class materializes a registered JdkClass into a runtime class.
-fn (mut vm Vm) build_jdk_class(c JdkClass) !&RuntimeClass {
+fn (mut vm Vm) build_jdk_class(c &JdkClass) !&RuntimeClass {
 	mut jc := JavaClass{ name: c.name, super_name: c.super_c, major: 61, synthetic: true }
 	if c.is_iface {
 		jc.access = acc_public | acc_interface | acc_abstract
@@ -512,7 +520,46 @@ fn (mut vm Vm) build_jdk_class(c JdkClass) !&RuntimeClass {
 		access := if f.is_static { acc_public | acc_static } else { acc_public }
 		jc.fields << FieldInfo{ access: access, name: f.name, descriptor: f.desc, kind: kind }
 	}
+	// statics declared via the map become real static fields so getstatic
+	// resolves them; the init hook fills their values at class init
+	for sname, sv in c.statics {
+		mut declared := false
+		for f in jc.fields {
+			if f.name == sname {
+				declared = true
+			}
+		}
+		if declared {
+			continue
+		}
+		desc := match sv.kind {
+			.int { 'I' }
+			.long { 'J' }
+			.double { 'D' }
+			.float { 'F' }
+			.short { 'S' }
+			.byte { 'B' }
+			.char { 'C' }
+			.boolean { 'Z' }
+			else { 'Ljava/lang/Object;' }
+		}
+		jc.fields << FieldInfo{ access: acc_public | acc_static, name: sname, descriptor: desc, kind: sv.kind }
+	}
 	jc.interfaces = c.ifaces.clone()
+	// declare a synthetic MethodInfo per native so reflection and method
+	// resolution see registered natives as real members (declared at the
+	// registering class; a subclass's own entry shadows a superclass stub).
+	// Instance natives carry no acc_static: invokevirtual targets them by
+	// receiver, and the invokestatic check relaxes for code-less methods.
+	for jm in c.methods {
+		md := parse_method_descriptor(jm.desc) or { continue }
+		jc.methods << MethodInfo{
+			access:     acc_public | acc_native
+			name:       jm.name
+			descriptor: jm.desc
+			desc:       md
+		}
+	}
 	rc := vm.build_runtime_class(mut jc)!
 	vm.inner.classes_sync.lock()
 	defer {

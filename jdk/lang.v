@@ -85,6 +85,7 @@ fn register_class_shapes(mut vm core.Vm) {
 		['java/lang/IllegalThreadStateException', 'java/lang/IllegalArgumentException'],
 		['java/lang/ReflectiveOperationException', 'java/lang/Exception'],
 		['java/lang/ClassNotFoundException', 'java/lang/ReflectiveOperationException'],
+		['java/lang/NoSuchMethodException', 'java/lang/ReflectiveOperationException'],
 		['java/lang/InstantiationException', 'java/lang/ReflectiveOperationException'],
 		['java/lang/IllegalAccessException', 'java/lang/ReflectiveOperationException'],
 		['java/io/IOException', 'java/lang/Exception'],
