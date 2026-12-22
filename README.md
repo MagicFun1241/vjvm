@@ -121,6 +121,16 @@ vm.register_native('com/foo/Glue', 'compute', '(II)I',
   (JVMS §4.10.1: declared-frame continuation, uninitialized-reference
   tracking, handler frames) behind `config.verify`.
 
+## Using from Go
+
+The C-ABI shared library in `capi/` exposes the embedder API to Go programs:
+
+```
+capi\build.bat          (Windows: produces bin\vjvm_capi.dll; the library is built with -gc none — VM objects live for the process, matching JVM semantics)
+capi/build.sh           (Unix: produces bin/libvjvm_capi.so)
+cd go/vjvm && go test . # binding tests
+```
+
 ## Layout
 
 The module is a three-layer package tree (no import cycles): the `vjvm` root
