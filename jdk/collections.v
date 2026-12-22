@@ -64,6 +64,7 @@ fn register_collection_shapes(mut vm core.Vm) {
 }
 
 pub fn register_collections(mut vm core.Vm) ! {
+	register_collections_fillins(mut vm)
 	register_collection_shapes(mut vm)
 	register_objects_natives(mut vm)
 	register_arraylist_natives(mut vm)
@@ -785,4 +786,176 @@ fn values_le(mut vm core.Vm, a core.JavaValue, b core.JavaValue, comparator_id u
 	oa := vm.heap(a.ref)!
 	r := vm.invoke_virtual_dispatch(a.ref, oa.class_name, none, 'compareTo', '(Ljava/lang/Object;)I', [b], mut ts)!
 	return r.i <= 0
+}
+
+// --------------------------------------------------------------------------
+// Arrays/Objects/Collections fill-ins for framework compatibility
+// --------------------------------------------------------------------------
+
+struct ArrCopy {
+	desc  string
+	kind  core.ValueKind
+	edesc string
+}
+
+fn register_collections_fillins(mut vm core.Vm) {
+	// ---- Objects ----
+	vm.register_native('java/util/Objects', 'requireNonNullElse', '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			if !core.is_null(args[0]) {
+				return args[0]
+			}
+			if core.is_null(args[1]) {
+				return vm.throw_java(mut ctx.thread, 'java/lang/NullPointerException', 'default is null')
+			}
+			return args[1]
+		})
+	vm.register_native('java/util/Objects', 'requireNonNullElseGet', '(Ljava/lang/Object;Ljava/util/function/Supplier;)Ljava/lang/Object;',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			if !core.is_null(args[0]) {
+				return args[0]
+			}
+			mut ts := ctx.thread
+			o := vm.heap(args[1].ref)!
+			return vm.invoke_virtual_dispatch(args[1].ref, o.class_name, none, 'get', '()Ljava/lang/Object;', [], mut ts)!
+		})
+	vm.register_native('java/util/Objects', 'toString', '(Ljava/lang/Object;)Ljava/lang/String;',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			if core.is_null(args[0]) {
+				return vm.new_java_string([]u16{})!
+			}
+			s := vm.java_tostring_value(args[0].ref, mut ctx.thread)!
+			return vm.new_java_string(core.string_to_units(s))!
+		})
+	// ---- Arrays: deep ops ----
+	vm.register_native('java/util/Arrays', 'deepEquals', '([Ljava/lang/Object;[Ljava/lang/Object;)Z',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			mut ts := ctx.thread
+			return core.bool_value(arrays_deep_equals(mut vm, args[0], args[1], mut ts) or { return err })
+		})
+	vm.register_native('java/util/Arrays', 'deepToString', '([Ljava/lang/Object;)Ljava/lang/String;',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			if core.is_null(args[0]) {
+				return vm.new_java_string(core.string_to_units('null'))!
+			}
+			mut ts := ctx.thread
+			s := arrays_deep_to_string(mut vm, args[0].ref, mut ts) or { return err }
+			return vm.new_java_string(core.string_to_units(s))!
+		})
+	vm.register_native('java/util/Arrays', 'deepHashCode', '([Ljava/lang/Object;)I',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			if core.is_null(args[0]) {
+				return core.int_value(0)
+			}
+			mut h := i64(1)
+			ao := vm.heap(args[0].ref)!
+			mut ts := ctx.thread
+			for v in ao.arr {
+				h = h * 31 + vm.java_hash_value('Ljava/lang/Object;', v, mut ts) or { 0 }
+			}
+			return core.int_value_i64(core.jint(h))
+		})
+	// ---- Arrays: copyOf overloads ----
+	mut specs := []ArrCopy{}
+	specs << ArrCopy{ desc: '([Ljava/lang/Object;I)[Ljava/lang/Object;', kind: core.ValueKind.reference, edesc: 'Ljava/lang/Object;' }
+	specs << ArrCopy{ desc: '([I)[I', kind: core.ValueKind.int, edesc: 'I' }
+	specs << ArrCopy{ desc: '([J)[J', kind: core.ValueKind.long, edesc: 'J' }
+	specs << ArrCopy{ desc: '([D)[D', kind: core.ValueKind.double, edesc: 'D' }
+	specs << ArrCopy{ desc: '([F)[F', kind: core.ValueKind.float, edesc: 'F' }
+	specs << ArrCopy{ desc: '([S)[S', kind: core.ValueKind.short, edesc: 'S' }
+	specs << ArrCopy{ desc: '([B)[B', kind: core.ValueKind.byte, edesc: 'B' }
+	specs << ArrCopy{ desc: '([C)[C', kind: core.ValueKind.char, edesc: 'C' }
+	for cpd in specs {
+		d0 := cpd.desc
+		kind := cpd.kind
+		edesc := cpd.edesc
+		vm.register_native('java/util/Arrays', 'copyOf', d0,
+			fn [kind, edesc] (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+				if core.is_null(args[0]) {
+					return core.null_value()
+				}
+				n := int(args[1].i)
+				if n < 0 {
+					return vm.throw_java(mut ctx.thread, 'java/lang/NegativeArraySizeException', '${n}')
+				}
+				src := vm.heap(args[0].ref)!
+				arr := vm.alloc_array(kind, edesc, n)!
+				mut ao := vm.heap(arr)!
+				mut keep := n
+				if keep > src.arr.len {
+					keep = src.arr.len
+				}
+				for i in 0 .. keep {
+					ao.arr[i] = src.arr[i]
+				}
+				return core.reference_value(arr)
+			})
+	}
+}
+
+// arrays_deep_equals: element-wise deep comparison.
+fn arrays_deep_equals(mut vm core.Vm, a core.JavaValue, b core.JavaValue, mut ts &core.ThreadState) !bool {
+	a_null := core.is_null(a)
+	b_null := core.is_null(b)
+	if a_null != b_null {
+		return false
+	}
+	if a_null {
+		return true
+	}
+	ao := vm.heap(a.ref)!
+	bo := vm.heap(b.ref)!
+	if ao.arr.len != bo.arr.len {
+		return false
+	}
+	for i in 0 .. ao.arr.len {
+		va := ao.arr[i]
+		vb := bo.arr[i]
+		if core.is_null(va) != core.is_null(vb) {
+			return false
+		}
+		if core.is_null(va) {
+			continue
+		}
+		vao := vm.heap(va.ref)!
+		vbo := vm.heap(vb.ref)!
+		if vao.kind == .array && vbo.kind == .array && vao.elem_kind == .reference && vbo.elem_kind == .reference {
+			if !arrays_deep_equals(mut vm, va, vb, mut ts)! {
+				return false
+			}
+			continue
+		}
+		if !vm.component_equals('Ljava/lang/Object;', va, vb, mut ts)! {
+			return false
+		}
+	}
+	return true
+}
+
+// arrays_deep_to_string: Java deepToString format.
+fn arrays_deep_to_string(mut vm core.Vm, r core.ObjectRef, mut ts &core.ThreadState) !string {
+	o := vm.heap(r)!
+	if o.arr.len == 0 {
+		return '[]'
+	}
+	mut out := '['
+	for i, v in o.arr {
+		if i > 0 {
+			out += ', '
+		}
+		if core.is_null(v) {
+			out += 'null'
+			continue
+		}
+		vo := vm.heap(v.ref)!
+		if vo.kind == .array && vo.elem_kind == .reference {
+			out += arrays_deep_to_string(mut vm, v.ref, mut ts) or { return err }
+		} else if vo.kind == .array {
+			out += '[..]'
+		} else {
+			out += vm.java_tostring_value(v.ref, mut ts) or { return err }
+		}
+	}
+	out += ']'
+	return out
 }

@@ -108,16 +108,23 @@ fn register_wrapper_shapes(mut vm core.Vm) {
 			}
 		}
 		init_hook = hook
+		ifaces := if s.cls in ['java/lang/Integer', 'java/lang/Long', 'java/lang/Double'] {
+			['java/lang/Comparable', 'java/lang/constant/Constable', 'java/lang/constant/ConstantDesc']
+		} else if s.cls in ['java/lang/Boolean', 'java/lang/Character'] {
+			['java/lang/Comparable', 'java/io/Serializable']
+		} else {
+			['java/lang/Comparable']
+		}
 		vm.register_jdk_class(
 			name:    s.cls
 			super_c: 'java/lang/Number'
-			ifaces:  ['java/lang/Comparable', 'java/io/Serializable']
+			ifaces:  ifaces
 			fields:  fields
 			statics: statics
 			init:    init_hook
 		)
 	}
-	vm.register_jdk_class(core.jdk_class('java/lang/Number', 'java/lang/Object'))
+	vm.register_jdk_class(core.JdkClass{ name: 'java/lang/Number', super_c: 'java/lang/Object', ifaces: ['java/io/Serializable'] })
 	register_wrapper_hash(mut vm)
 }
 

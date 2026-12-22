@@ -241,7 +241,145 @@ pub fn register_reflect(mut vm core.Vm) {
 	register_modifier_natives(mut vm)
 }
 
+const acc_enum_flag = 0x4000
+
+const prim_mirror_desc_map = {
+	'int':     'I'
+	'long':    'J'
+	'short':   'S'
+	'byte':    'B'
+	'float':   'F'
+	'double':  'D'
+	'boolean': 'Z'
+	'char':    'C'
+}
+
+fn prim_mirror_to_desc(name string) string {
+	return prim_mirror_desc_map[name] or { 'Ljava/lang/Object;' }
+}
+
 fn register_class_reflection(mut vm core.Vm) {
+	vm.register_native('java/lang/Class', 'forName', '(Ljava/lang/String;)Ljava/lang/Class;',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			name := vm.string_of(args[0])!
+			rc := vm.resolve_class(name.replace('.', '/')) or {
+				return vm.throw_java(mut ctx.thread, 'java/lang/ClassNotFoundException', name)
+			}
+			return core.reference_value(rc.mirror)
+		})
+	vm.register_native('java/lang/Class', 'isPrimitive', '()Z',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+			o := vm.heap(ctx.receiver)!
+			mn := o.mirror_of
+			// primitive mirrors carry either the descriptor ('I') or the prim
+			// name ('int') depending on how the Class object was obtained
+			return core.bool_value(mn in ['I', 'J', 'D', 'F', 'S', 'B', 'C', 'Z', 'V']
+				|| mn in ['int', 'long', 'double', 'float', 'short', 'byte', 'char', 'boolean', 'void'])
+		})
+	vm.register_native('java/lang/Class', 'isEnum', '()Z',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+			mut o := vm.heap(ctx.receiver)!
+			if o.mirror_of.starts_with('[') {
+				return core.bool_value(false)
+			}
+			rc := vm.resolve_class(o.mirror_of)!
+			return core.bool_value(rc.class.access & acc_enum_flag != 0)
+		})
+	vm.register_native('java/lang/Class', 'getInterfaces', '()[Ljava/lang/Class;',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+			o := vm.heap(ctx.receiver)!
+			rc := vm.resolve_class(o.mirror_of)!
+			mut refs := []core.ObjectRef{}
+			for ifc in rc.interfaces {
+				refs << ifc.mirror
+			}
+			arr := vm.alloc_array(.reference, 'Ljava/lang/Class;', refs.len)!
+			mut ao := vm.heap(arr)!
+			for i, r in refs {
+				ao.arr[i] = core.reference_value(r)
+			}
+			return core.reference_value(arr)
+		})
+	vm.register_native('java/lang/Class', 'cast', '(Ljava/lang/Object;)Ljava/lang/Object;',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			o := vm.heap(ctx.receiver)!
+			if core.is_null(args[0]) {
+				return args[0]
+			}
+			arg_obj := vm.heap(args[0].ref)!
+			arg_rc := vm.resolve_class(arg_obj.class_name)!
+			target := vm.resolve_class(o.mirror_of)!
+			mut c2 := arg_rc
+			for {
+				if c2.name == target.name {
+					return args[0]
+				}
+				c2 = c2.superc or {
+					return vm.throw_java(mut ctx.thread, 'java/lang/ClassCastException', arg_obj.class_name + ' cannot be cast to ' + o.mirror_of)
+				}
+			}
+		})
+	vm.register_native('java/lang/Class', 'getClassLoader', '()Ljava/lang/ClassLoader;',
+		fn (mut vm core.Vm, mut _ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+			return core.null_value()
+		})
+	vm.register_jdk_class(core.jdk_class('java/lang/reflect/Array', 'java/lang/Object'))
+	vm.register_native('java/lang/reflect/Array', 'getLength', '(Ljava/lang/Object;)I',
+		fn (mut vm core.Vm, mut _ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			if core.is_null(args[0]) {
+				return core.int_value(0)
+			}
+			o := vm.heap(args[0].ref)!
+			return core.int_value(o.arr.len)
+		})
+	vm.register_native('java/lang/reflect/Array', 'get', '(Ljava/lang/Object;I)Ljava/lang/Object;',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			o := vm.heap(args[0].ref)!
+			i := int(args[1].i)
+			if i < 0 || i >= o.arr.len {
+				return vm.throw_java(mut ctx.thread, 'java/lang/ArrayIndexOutOfBoundsException', 'index ${i}, length ${o.arr.len}')
+			}
+			e := o.arr[i]
+			if o.elem_kind != .reference {
+				return reflect_box(mut vm, e, o.elem_desc)!
+			}
+			return e
+		})
+	vm.register_native('java/lang/reflect/Array', 'set', '(Ljava/lang/Object;ILjava/lang/Object;)V',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			mut o := vm.heap(args[0].ref)!
+			i := int(args[1].i)
+			if i < 0 || i >= o.arr.len {
+				return vm.throw_java(mut ctx.thread, 'java/lang/ArrayIndexOutOfBoundsException', 'index ${i}, length ${o.arr.len}')
+			}
+			mut val := args[2]
+			if o.elem_kind != .reference && !core.is_null(val) {
+				vo := vm.heap(val.ref)!
+				if vo.kind == .instance && vo.slots.len == 1 {
+					val = vo.slots[0]
+				}
+			}
+			o.arr[i] = val
+			return core.void_value()
+		})
+	vm.register_native('java/lang/reflect/Array', 'newInstance', '(Ljava/lang/Class;I)Ljava/lang/Object;',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			o := vm.heap(args[0].ref)!
+			edesc := if o.mirror_of.starts_with('[') {
+				o.mirror_of
+			} else if o.mirror_of.starts_with('L') {
+				o.mirror_of
+			} else {
+				prim_mirror_to_desc(o.mirror_of)
+			}
+			ek := core.field_descriptor_kind(edesc) or { core.ValueKind.reference }
+			n := int(args[1].i)
+			if n < 0 {
+				return vm.throw_java(mut ctx.thread, 'java/lang/NegativeArraySizeException', '${n}')
+			}
+			arr := vm.alloc_array(ek, edesc, n)!
+			return core.reference_value(arr)
+		})
 	c := 'java/lang/Class'
 	vm.register_native(c, 'getDeclaredMethods', '()[Ljava/lang/reflect/Method;',
 		fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {

@@ -948,7 +948,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				if c.kind != .class {
 					return VmError{ kind: .linkage, message: 'new on non-class constant', offset: f.at }
 				}
-				mut rc := vm.resolve_class(c.s)!
+				mut rc := vm.resolve_class_for(f.rc.defining_loader, c.s)!
 				if rc.is_interface || rc.is_abstract {
 					e := vm.throw_frame_java(mut f, mut ts, 'java/lang/InstantiationError', simple_name(rc.name))
 					if vm.throw_in_frame(mut f, e, mut ts)! {
@@ -958,6 +958,10 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				}
 				vm.ensure_initialized(mut rc, mut ts)!
 				ref := vm.alloc_instance(rc.name, rc.layout.len)!
+				{
+					mut no := vm.heap(ref)!
+					no.def_loader = rc.defining_loader
+				}
 				if rc.name == 'java/lang/String' {
 					mut so := vm.heap(ref)!
 					so.kind = .string

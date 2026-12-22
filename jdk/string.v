@@ -17,6 +17,218 @@ pub fn register_string(mut vm core.Vm) {
 	register_string_natives(mut vm)
 	register_stringbuilder_natives(mut vm)
 	register_string_format(mut vm)
+	register_string_fillins(mut vm)
+}
+
+// --------------------------------------------------------------------------
+// String/StringBuilder fill-ins for framework compatibility
+// --------------------------------------------------------------------------
+
+fn register_string_fillins(mut vm core.Vm) {
+	// ---- String ----
+	vm.register_native('java/lang/String', 'codePoints', '()Ljava/util/stream/IntStream;',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+			units := vm.string_units(ctx.receiver)!
+			mut items := []core.JavaValue{}
+			for u in units {
+				items << core.int_value_i64(i64(u))
+			}
+			mut d := core.StreamData{ kind: .int_, src: .list, list: items }
+			return stream_alloc(mut vm, d)!
+		})
+	vm.register_native('java/lang/String', 'chars', '()Ljava/util/stream/IntStream;',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+			units := vm.string_units(ctx.receiver)!
+			mut items := []core.JavaValue{}
+			for u in units {
+				items << core.int_value_i64(i64(u))
+			}
+			mut d := core.StreamData{ kind: .int_, src: .list, list: items }
+			return stream_alloc(mut vm, d)!
+		})
+	vm.register_native('java/lang/String', 'subSequence', '(II)Ljava/lang/CharSequence;',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			units := vm.string_units(ctx.receiver)!
+			start := int(args[0].i)
+			end := int(args[1].i)
+			if start < 0 || end > units.len || start > end {
+				return vm.throw_java(mut ctx.thread, 'java/lang/StringIndexOutOfBoundsException', 'begin ${start}, end ${end}, length ${units.len}')
+			}
+			return vm.new_java_string(units[start..end])!
+		})
+	vm.register_native('java/lang/String', 'stripLeading', '()Ljava/lang/String;',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+			units := vm.string_units(ctx.receiver)!
+			mut i := 0
+			for i < units.len && java_trim_char(units[i]) {
+				i++
+			}
+			return vm.new_java_string(units[i..])!
+		})
+	vm.register_native('java/lang/String', 'stripTrailing', '()Ljava/lang/String;',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+			units := vm.string_units(ctx.receiver)!
+			mut e := units.len
+			for e > 0 && java_trim_char(units[e - 1]) {
+				e--
+			}
+			return vm.new_java_string(units[..e])!
+		})
+	vm.register_native('java/lang/String', 'regionMatches', '(ZILjava/lang/String;II)Z',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			a := vm.string_units(ctx.receiver)!
+			b := vm.string_units(args[2].ref)!
+			ignore := args[0].i != 0
+			toff := int(args[1].i)
+			ooff := int(args[3].i)
+			ln := int(args[4].i)
+			if toff < 0 || ooff < 0 || toff + ln > a.len || ooff + ln > b.len {
+				return core.bool_value(ln == 0)
+			}
+			for i := 0; i < ln; i++ {
+				ca := a[toff + i]
+				cb := b[ooff + i]
+				if !ignore {
+					if ca != cb {
+						return core.bool_value(false)
+					}
+					continue
+				}
+				lca := if ca >= u16(`A`) && ca <= u16(`Z`) { ca + 32 } else { ca }
+				lcb := if cb >= u16(`A`) && cb <= u16(`Z`) { cb + 32 } else { cb }
+				if ca != cb && lca != lcb {
+					return core.bool_value(false)
+				}
+			}
+			return core.bool_value(true)
+		})
+	vm.register_native('java/lang/String', 'regionMatches', '(ILjava/lang/String;II)Z',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			a := vm.string_units(ctx.receiver)!
+			b := vm.string_units(args[1].ref)!
+			toff := int(args[0].i)
+			ooff := int(args[2].i)
+			ln := int(args[3].i)
+			if toff < 0 || ooff < 0 || toff + ln > a.len || ooff + ln > b.len {
+				return core.bool_value(ln == 0)
+			}
+			for i := 0; i < ln; i++ {
+				if a[toff + i] != b[ooff + i] {
+					return core.bool_value(false)
+				}
+			}
+			return core.bool_value(true)
+		})
+	vm.register_native('java/lang/String', 'join', '(Ljava/lang/CharSequence;[Ljava/lang/CharSequence;)Ljava/lang/String;',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			delim := vm.string_units(args[0].ref)!
+			mut out := []u16{}
+			if core.is_null(args[1]) {
+				return vm.new_java_string(out)!
+			}
+			elems := vm.heap(args[1].ref)!
+			for i, e in elems.arr {
+				if i > 0 {
+					out << delim
+				}
+				if !core.is_null(e) {
+					eo := vm.heap(e.ref)!
+					if eo.kind == .string {
+						out << eo.units
+					} else {
+						out << core.string_to_units(vm.java_tostring_value(e.ref, mut ctx.thread)!)
+					}
+				}
+			}
+			return vm.new_java_string(out)!
+		})
+	vm.register_native('java/lang/String', 'getBytes', '(Ljava/lang/String;)[B',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+			// minimal: MUTF-8 bytes regardless of the requested charset name
+			s := core.units_to_string(vm.string_units(ctx.receiver)!)
+			return java_string_get_bytes(mut vm, s)!
+		})
+	// ---- StringBuilder / StringBuffer ----
+	for cls in ['java/lang/StringBuilder', 'java/lang/StringBuffer'] {
+		c := cls
+		vm.register_native(c, 'setCharAt', '(IC)V',
+			fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+				mut o := vm.heap(ctx.receiver)!
+				i := int(args[0].i)
+				if i < 0 || i >= o.units.len {
+					return vm.throw_java(mut ctx.thread, 'java/lang/StringIndexOutOfBoundsException', 'index ${i}, length ${o.units.len}')
+				}
+				o.units[i] = u16(args[1].i)
+				return core.void_value()
+			})
+		vm.register_native(c, 'deleteCharAt', '(I)Ljava/lang/StringBuilder;',
+			fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+				mut o := vm.heap(ctx.receiver)!
+				i := int(args[0].i)
+				if i < 0 || i >= o.units.len {
+					return vm.throw_java(mut ctx.thread, 'java/lang/StringIndexOutOfBoundsException', 'index ${i}, length ${o.units.len}')
+				}
+				o.units.delete(i)
+				return core.reference_value(ctx.receiver)
+			})
+		vm.register_native(c, 'delete', '(II)Ljava/lang/StringBuilder;',
+			fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+				mut o := vm.heap(ctx.receiver)!
+				start := int(args[0].i)
+				end := int(args[1].i)
+				ln := o.units.len
+				if start < 0 || start > end || end > ln {
+					return vm.throw_java(mut ctx.thread, 'java/lang/StringIndexOutOfBoundsException', 'start ${start}, end ${end}, length ${ln}')
+				}
+				if start == end {
+					return core.reference_value(ctx.receiver)
+				}
+				o.units.delete_many(start, end - start)
+				return core.reference_value(ctx.receiver)
+			})
+		vm.register_native(c, 'replace', '(IILjava/lang/String;)Ljava/lang/StringBuilder;',
+			fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+				mut o := vm.heap(ctx.receiver)!
+				start := int(args[0].i)
+				end := int(args[1].i)
+				ln := o.units.len
+				if start < 0 || start > end || end > ln {
+					return vm.throw_java(mut ctx.thread, 'java/lang/StringIndexOutOfBoundsException', 'start ${start}, end ${end}, length ${ln}')
+				}
+				repl := vm.string_units(args[2].ref)!
+				mut nu := []u16{}
+				nu << o.units[..start]
+				nu << repl
+				nu << o.units[end..]
+				o.units = nu
+				return core.reference_value(ctx.receiver)
+			})
+		vm.register_native(c, 'indexOf', '(Ljava/lang/String;)I',
+			fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+				o := vm.heap(ctx.receiver)!
+				pat := vm.string_units(args[0].ref)!
+				return core.int_value(index_units(o.units, pat, 0))
+			})
+		vm.register_native(c, 'indexOf', '(Ljava/lang/String;I)I',
+			fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+				o := vm.heap(ctx.receiver)!
+				pat := vm.string_units(args[0].ref)!
+				return core.int_value(index_units(o.units, pat, int(args[1].i)))
+			})
+		vm.register_native(c, 'lastIndexOf', '(Ljava/lang/String;)I',
+			fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+				o := vm.heap(ctx.receiver)!
+				pat := vm.string_units(args[0].ref)!
+				mut i := o.units.len - pat.len
+				for i >= 0 {
+					if units_match(o.units, pat, i) {
+						return core.int_value(i)
+					}
+					i--
+				}
+				return core.int_value(-1)
+			})
+	}
 }
 
 fn register_string_valueof(mut vm core.Vm) {
@@ -163,8 +375,16 @@ fn register_string_natives(mut vm core.Vm) {
 				return core.int_value_i64(core.jint(i64(a.len) - i64(b.len)))
 			}),
 			core.jdk_method('compareToIgnoreCase', '(Ljava/lang/String;)I', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
-				a := core.units_to_string(vm.string_units(ctx.receiver)!).to_lower()
-				b := core.units_to_string(vm.string_units(args[0].ref)!).to_lower()
+				a := vm.string_units(ctx.receiver)!
+				b := vm.string_units(args[0].ref)!
+				n := if a.len < b.len { a.len } else { b.len }
+				for i := 0; i < n; i++ {
+					ca := if a[i] >= `A` && a[i] <= `Z` { a[i] + 32 } else { a[i] }
+					cb := if b[i] >= `A` && b[i] <= `Z` { b[i] + 32 } else { b[i] }
+					if ca != cb {
+						return core.int_value_i64(core.jint(i64(ca) - i64(cb)))
+					}
+				}
 				return core.int_value_i64(core.jint(i64(a.len) - i64(b.len)))
 			}),
 			core.jdk_method('indexOf', '(I)I', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {

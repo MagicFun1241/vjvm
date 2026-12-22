@@ -309,6 +309,18 @@ pub fn (mut vm Vm) call_lambda(lam LambdaData, args []JavaValue, mut ts &ThreadS
 			return reference_value(ref)
 		}
 		else {
+			// instance impl: the receiver is either captured (method ref on a
+			// captured object, e.g. `sb::append`) or the SAM's first argument
+			// (unbound receiver, e.g. `String::concat`)
+			if lam.captures.len > 0 {
+				if is_null(lam.captures[0]) {
+					return vm.throw_java(mut ts, 'java/lang/NullPointerException', 'lambda receiver is null')
+				}
+				recv := lam.captures[0].ref
+				mut all := lam.captures[1..].clone()
+				all << ...args
+				return vm.invoke_instance_by_name(lam.impl_class, lam.impl_name, lam.impl_desc, recv, all, mut ts)
+			}
 			if args.len == 0 {
 				return VmError{ kind: .runtime, message: 'lambda implementation expects a receiver argument', offset: -1 }
 			}
@@ -316,8 +328,7 @@ pub fn (mut vm Vm) call_lambda(lam LambdaData, args []JavaValue, mut ts &ThreadS
 				return vm.throw_java(mut ts, 'java/lang/NullPointerException', 'lambda receiver is null')
 			}
 			recv := args[0].ref
-			mut all := lam.captures.clone()
-			all << ...args[1..]
+			mut all := args[1..].clone()
 			return vm.invoke_instance_by_name(lam.impl_class, lam.impl_name, lam.impl_desc, recv, all, mut ts)
 		}
 	}

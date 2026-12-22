@@ -70,6 +70,7 @@ pub mut:
 pub struct RuntimeClass {
 pub mut:
 	name           string
+	defining_loader u64
 	class          JavaClass
 	superc         ?&RuntimeClass
 	interfaces     []&RuntimeClass
@@ -107,13 +108,13 @@ pub fn (rc &RuntimeClass) has_default_methods() bool {
 fn (mut vm Vm) build_runtime_class(mut jc JavaClass) !&RuntimeClass {
 	mut superc := ?&RuntimeClass(none)
 	if jc.super_name.len > 0 {
-		superc = vm.resolve_class(jc.super_name)!
+		superc = vm.resolve_class_for(jc.defining_loader, jc.super_name)!
 	} else if jc.name != 'java/lang/Object' {
-		superc = vm.resolve_class('java/lang/Object')!
+		superc = vm.resolve_class_for(jc.defining_loader, 'java/lang/Object')!
 	}
 	mut ifaces := []&RuntimeClass{}
 	for iname in jc.interfaces {
-		ifaces << vm.resolve_class(iname)!
+		ifaces << vm.resolve_class_for(jc.defining_loader, iname)!
 	}
 	mut layout := []LayoutEntry{}
 	mut field_slot := map[string]int{}
@@ -155,6 +156,7 @@ fn (mut vm Vm) build_runtime_class(mut jc JavaClass) !&RuntimeClass {
 	ilock := sync.new_mutex()
 	mut rc := &RuntimeClass{
 		name:           jc.name
+		defining_loader: jc.defining_loader
 		class:          jc
 		superc:         superc
 		interfaces:     ifaces
@@ -175,9 +177,174 @@ fn (mut vm Vm) build_runtime_class(mut jc JavaClass) !&RuntimeClass {
 	return rc
 }
 
+// loader_init registers a java ClassLoader instance: builds the V-side
+// loader from `paths` with `parent_inst` (a ClassLoader instance or null)
+// as its delegation parent.
+pub fn (mut vm Vm) loader_init(inst ObjectRef, paths_val JavaValue, parent_inst JavaValue) ! {
+	mut path_list := []string{}
+	if !is_null(paths_val) {
+		ao := vm.heap(paths_val.ref)!
+		for e in ao.arr {
+			if is_null(e) {
+				continue
+			}
+			path_list << vm.string_of(e)!
+		}
+	}
+	mut l := new_loader(path_list)!
+	if !is_null(parent_inst) {
+		vm.inner.juc_sync.lock()
+		mut p := ?&ClassLoader(none)
+		if found := vm.inner.loaders[parent_inst.ref.id] {
+			p = found
+		}
+		vm.inner.juc_sync.unlock()
+		if mut pp := p {
+			l.parent = pp
+		}
+	}
+	vm.inner.juc_sync.lock()
+	vm.inner.loaders[inst.id] = l
+	if !is_null(parent_inst) {
+		vm.inner.loader_parent[inst.id] = parent_inst.ref
+	}
+	vm.inner.juc_sync.unlock()
+}
+
+// loader_for returns the V-side loader registered for a java ClassLoader
+// instance id (0 = the platform loader; no instance).
+pub fn (vm &Vm) loader_for(id u64) ?&ClassLoader {
+	if id == 0 {
+		return none
+	}
+	vm.inner.juc_sync.lock()
+	defer {
+		vm.inner.juc_sync.unlock()
+	}
+	if l := vm.inner.loaders[id] {
+		return l
+	}
+	return none
+}
+
+// define_class_for_loader parses, verifies and registers class bytes under a
+// loader-private namespace key (L<id>:<name>). The RuntimeClass keeps its
+// plain name so mirrors and descriptors are unaffected.
+pub fn (mut vm Vm) define_class_for_loader(defining u64, name string, data []u8) !&RuntimeClass {
+	mut jc := parse_class(data)!
+	if jc.name != name {
+		return VmError{ kind: .linkage, message: 'defined name ${jc.name} differs from requested ${name}', offset: -1 }
+	}
+	jc.defining_loader = defining
+	rc := vm.build_runtime_class(mut jc)!
+	key := 'L${defining}:${name}'
+	vm.inner.classes_sync.lock()
+	vm.inner.classes[key] = rc
+	vm.inner.classes_sync.unlock()
+	if vm.inner.config.verify {
+		vm.verify_class(rc) or {
+			vm.inner.classes_sync.lock()
+			vm.inner.classes.delete(key)
+			vm.inner.classes_sync.unlock()
+			return err
+		}
+	}
+	return rc
+}
+
+// resolve_class_for resolves a class reference made from code defined by
+// loader `defining`. Parent-first: the shared (platform) namespace wins if
+// it already has the class; otherwise the loader's private namespace, then
+// its bytes, then the global pipeline. defining == 0 or the gate disabled
+// degrade to the plain global resolution.
+pub fn (mut vm Vm) resolve_class_for(defining u64, name string) !&RuntimeClass {
+	if defining == 0 || !vm.inner.config.per_loader_namespaces {
+		return vm.resolve_class(name)
+	}
+	vm.inner.classes_sync.rlock()
+	if rc := vm.inner.classes[name] {
+		vm.inner.classes_sync.runlock()
+		return rc
+	}
+	key := 'L${defining}:${name}'
+	if rc := vm.inner.classes[key] {
+		vm.inner.classes_sync.runlock()
+		return rc
+	}
+	vm.inner.classes_sync.runlock()
+	if mut l := vm.loader_for(defining) {
+		data := l.load_bytes(name) or {
+			return vm.resolve_class(name)
+		}
+		return vm.define_class_for_loader(defining, name, data)
+	}
+	return vm.resolve_class(name)
+}
+
+// class_mirror_for returns the Class mirror of a class in the namespace of
+// loader `defining` (0 = platform/global). Mirrors are per-RuntimeClass, so
+// same-named classes in different namespaces get distinct Class objects.
+pub fn (mut vm Vm) class_mirror_for(defining u64, name string) !ObjectRef {
+	if defining != 0 && vm.inner.config.per_loader_namespaces {
+		vm.inner.classes_sync.rlock()
+		if g := vm.inner.classes['L${defining}:${name}'] {
+			vm.inner.classes_sync.runlock()
+			return g.mirror
+		}
+		vm.inner.classes_sync.runlock()
+	}
+	return vm.class_mirror(name)!
+}
+
+// resolve_class_relaxed finds a class by name across the global namespace
+// and all loader namespaces (object-class lookups without loader context).
+pub fn (mut vm Vm) resolve_class_relaxed(name string) !&RuntimeClass {
+	vm.inner.classes_sync.rlock()
+	if rc := vm.inner.classes[name] {
+		vm.inner.classes_sync.runlock()
+		return rc
+	}
+	for id, _ in vm.inner.loaders {
+		if rc := vm.inner.classes['L${id}:${name}'] {
+			vm.inner.classes_sync.runlock()
+			return rc
+		}
+	}
+	vm.inner.classes_sync.runlock()
+	return vm.resolve_class(name)
+}
+
 // resolve_class returns the runtime class, loading and linking on first use.
 // Never runs interpreter code; initialization happens in ensure_initialized.
 pub fn (mut vm Vm) resolve_class(name string) !&RuntimeClass {
+	if name.starts_with('[') {
+		// array classes: build a minimal runtime record once (element methods
+		// and mirrors work; no bytecode exists for them)
+		vm.inner.classes_sync.rlock()
+		if rc := vm.inner.classes[name] {
+			vm.inner.classes_sync.runlock()
+			return rc
+		}
+		vm.inner.classes_sync.runlock()
+		mut jc := JavaClass{
+			name:       name
+			super_name: 'java/lang/Object'
+			access:     acc_public | acc_final
+			major:      61
+			synthetic:  true
+			interfaces: ['java/lang/Cloneable', 'java/io/Serializable']
+		}
+		rc := vm.build_runtime_class(mut jc)!
+		vm.inner.classes_sync.lock()
+		defer {
+			vm.inner.classes_sync.unlock()
+		}
+		if existing := vm.inner.classes[name] {
+			return existing
+		}
+		vm.inner.classes[name] = rc
+		return rc
+	}
 	vm.inner.classes_sync.rlock()
 	if rc := vm.inner.classes[name] {
 		vm.inner.classes_sync.runlock()
@@ -185,14 +352,6 @@ pub fn (mut vm Vm) resolve_class(name string) !&RuntimeClass {
 	}
 	vm.inner.classes_sync.runlock()
 
-	if !vm.known_synth_class(name) && name.starts_with('java/') {
-		mut via_idx := false
-		if _ := vm.inner.synth_by_name[name] {
-			via_idx = true
-		}
-		eprint('DBG no-synth ${name} sz=${vm.inner.synth_by_name.len} in=${name in vm.inner.synth_by_name} idx=${via_idx}
-')
-	}
 	if vm.known_synth_class(name) {
 		if rc := vm.synth_runtime_class(name) {
 			return rc
@@ -520,8 +679,14 @@ fn (mut vm Vm) build_jdk_class(c &JdkClass) !&RuntimeClass {
 		access := if f.is_static { acc_public | acc_static } else { acc_public }
 		jc.fields << FieldInfo{ access: access, name: f.name, descriptor: f.desc, kind: kind }
 	}
-	// statics declared via the map become real static fields so getstatic
-	// resolves them; the init hook fills their values at class init
+	// enum constants: one static field per name plus the $VALUES array;
+	// a hook allocates the instances (name+ordinal slots) at class init
+	if c.enum_names.len > 0 {
+		for ename in c.enum_names {
+			jc.fields << FieldInfo{ access: acc_public | acc_static, name: ename, descriptor: 'L' + c.name + ';', kind: .reference }
+		}
+		jc.fields << FieldInfo{ access: acc_public | acc_static, name: '$VALUES', descriptor: '[L' + c.name + ';', kind: .reference }
+	}
 	for sname, sv in c.statics {
 		mut declared := false
 		for f in jc.fields {
@@ -533,14 +698,14 @@ fn (mut vm Vm) build_jdk_class(c &JdkClass) !&RuntimeClass {
 			continue
 		}
 		desc := match sv.kind {
-			.int { 'I' }
-			.long { 'J' }
-			.double { 'D' }
-			.float { 'F' }
-			.short { 'S' }
-			.byte { 'B' }
-			.char { 'C' }
-			.boolean { 'Z' }
+			.int { "I" }
+			.long { "J" }
+			.double { "D" }
+			.float { "F" }
+			.short { "S" }
+			.byte { "B" }
+			.char { "C" }
+			.boolean { "Z" }
 			else { 'Ljava/lang/Object;' }
 		}
 		jc.fields << FieldInfo{ access: acc_public | acc_static, name: sname, descriptor: desc, kind: sv.kind }
@@ -558,6 +723,48 @@ fn (mut vm Vm) build_jdk_class(c &JdkClass) !&RuntimeClass {
 			name:       jm.name
 			descriptor: jm.desc
 			desc:       md
+		}
+	}
+	if c.enum_names.len > 0 {
+		values_desc := '()[L' + c.name + ';'
+		vm.register_native(c.name, 'values', values_desc,
+			fn [c] (mut vm Vm, mut _ctx NativeContext, _args []JavaValue) !JavaValue {
+				vref := vm.get_static(c.name, '$VALUES')!
+				vo := vm.heap(vref.ref)!
+				arr := vm.alloc_array(.reference, '[L' + c.name + ';', vo.arr.len)!
+				mut ao := vm.heap(arr)!
+				for i, e in vo.arr {
+					ao.arr[i] = e
+				}
+				return reference_value(arr)
+			})
+		valueof_desc := '(Ljava/lang/String;)L' + c.name + ';'
+		vm.register_native(c.name, 'valueOf', valueof_desc,
+			fn [c] (mut vm Vm, mut ctx NativeContext, args []JavaValue) !JavaValue {
+				s := vm.string_of(args[0])!
+				erc := vm.resolve_class(c.name)!
+				key := s + ':L' + c.name + ';'
+				slot := erc.static_slot[key] or {
+					return vm.throw_java(mut ctx.thread, 'java/lang/IllegalArgumentException', 'No enum constant ' + c.name + '.' + s)
+				}
+				return erc.statics[slot]
+			})
+		vm.inner.init_hooks[c.name] = fn [c] (mut vm Vm, mut rc &RuntimeClass) ! {
+			mut refs := []JavaValue{}
+			for i, ename in c.enum_names {
+				eref := vm.alloc_instance(c.name, int(rc.layout.len))!
+				erc := vm.resolve_class(c.name)!
+				vm.set_inst_slot(erc, eref, 'name:Ljava/lang/String;', reference_value(vm.alloc_string_uninterned(string_to_units(ename))!))!
+				vm.set_inst_slot(erc, eref, 'ordinal:I', int_value_i64(i64(i)))!
+				vm.set_static_slot_rc(mut rc, ename, reference_value(eref))!
+				refs << reference_value(eref)
+			}
+			arr := vm.alloc_array(.reference, '[L' + c.name + ';', refs.len)!
+			mut ao := vm.heap(arr)!
+			for i, r in refs {
+				ao.arr[i] = r
+			}
+			vm.set_static_slot_rc(mut rc, '$VALUES', reference_value(arr))!
 		}
 	}
 	rc := vm.build_runtime_class(mut jc)!

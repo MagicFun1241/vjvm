@@ -21,6 +21,8 @@ fn register_class_shapes(mut vm core.Vm) {
 		'java/io/Serializable',
 		'java/lang/CharSequence',
 		'java/lang/Comparable',
+		'java/lang/constant/Constable',
+		'java/lang/constant/ConstantDesc',
 		'java/lang/Iterable',
 		'java/lang/Runnable',
 		'java/lang/Record',
@@ -131,7 +133,7 @@ fn register_object_natives(mut vm core.Vm) {
 			}),
 			core.jdk_method('getClass', '()Ljava/lang/Class;', fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
 				o := vm.heap(ctx.receiver)!
-				return core.reference_value(vm.class_mirror(o.class_name)!)
+				return core.reference_value(vm.class_mirror_for(o.def_loader, o.class_name)!)
 			}),
 			core.jdk_method('hashCode', '()I', fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
 				return core.int_value_i64(core.jint(ctx.receiver.id))
@@ -371,6 +373,19 @@ fn register_enum_natives(mut vm core.Vm) {
 			}),
 			core.jdk_method('hashCode', '()I', fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
 				return core.int_value_i64(core.jint(ctx.receiver.id))
+			}),
+			core.jdk_method('valueOf', '(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Enum;', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+				if core.is_null(args[0]) {
+					return vm.throw_java(mut ctx.thread, 'java/lang/NullPointerException', 'valueOf class')
+				}
+				co := vm.heap(args[0].ref)!
+				s := vm.string_of(args[1]) or { '' }
+				erc := vm.resolve_class(co.mirror_of)!
+				key := s + ':L' + co.mirror_of + ';'
+				slot := erc.static_slot[key] or {
+					return vm.throw_java(mut ctx.thread, 'java/lang/IllegalArgumentException', 'No enum constant ' + co.mirror_of + '.' + s)
+				}
+				return erc.statics[slot]
 			}),
 		]
 	)

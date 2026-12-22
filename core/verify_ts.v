@@ -69,7 +69,7 @@ fn (mut vm Vm) ts_assignable(incoming VType, declared VType) bool {
 			if incoming.cls.starts_with('[') || declared.cls.starts_with('[') {
 				return vm.array_assignable(incoming.cls, declared.cls) or { false }
 			}
-			orc := vm.resolve_class(incoming.cls) or { return false }
+			orc := vm.resolve_class_relaxed(incoming.cls) or { return false }
 			return vm.rc_is_instance(orc, declared.cls)
 		}
 		else { return false }

@@ -23,6 +23,12 @@ const golden_classes = [
 	'Refl',
 	'Ann',
 	'Strm',
+	'Str2',
+	'EnumT',
+	'Refl2',
+	'Juc',
+	'JucThr',
+	'ProxyA',
 ]
 
 struct RunOut {

@@ -62,6 +62,7 @@ pub mut:
 	trace      ?[]FrameSnapshot
 	lambda     ?LambdaData
 	jmatch     ?&MatcherState
+	def_loader u64
 }
 
 // Stream state for the lazy java.util.stream pipeline: a source (list ref,
@@ -232,7 +233,7 @@ pub fn (mut vm Vm) class_mirror(name string) !ObjectRef {
 		// the descriptor (getComponentType/getName work off mirror_of)
 		return vm.alloc_class_mirror(name)!
 	}
-	rc := vm.resolve_class(name)!
+	rc := vm.resolve_class_relaxed(name)!
 	return rc.mirror
 }
 

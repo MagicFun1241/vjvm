@@ -18,6 +18,30 @@ pub fn register_thread(mut vm core.Vm) ! {
 
 fn register_thread_natives(mut vm core.Vm) ! {
 	vm.register_jdk_class(
+		name:       'java/lang/Thread$State'
+		super_c:    'java/lang/Enum'
+		enum_names: ['NEW', 'RUNNABLE', 'BLOCKED', 'WAITING', 'TIMED_WAITING', 'TERMINATED']
+	)
+	vm.register_native('java/lang/Thread', 'getState', '()Ljava/lang/Thread$State;',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+			ts := vm.thread_state_of_mut(ctx.receiver) or {
+				return vm.get_static('java/lang/Thread$State', 'NEW')
+			}
+			mut name := 'RUNNABLE'
+			if ts.terminated {
+				name = 'TERMINATED'
+			} else if !ts.started {
+				name = 'NEW'
+			} else if ts.waiting {
+				name = 'WAITING'
+			}
+			return vm.get_static('java/lang/Thread$State', name)
+		})
+	vm.register_native('java/lang/Thread', 'onSpinWait', '()V',
+		fn (mut vm core.Vm, mut _ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+			return core.void_value()
+		})
+	vm.register_jdk_class(
 		name:    'java/lang/Thread'
 		methods: [
 			core.jdk_method('currentThread', '()Ljava/lang/Thread;', fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {

@@ -18,6 +18,9 @@ pub mut:
 	class_path       []string
 	parent           ?&ClassLoader
 	verify           bool = true
+	// per_loader_namespaces gives each java.lang.ClassLoader instance a
+	// private class namespace (default: single global namespace)
+	per_loader_namespaces bool
 	max_frames       int  = 1024
 	max_heap_objects u64  = 1_000_000
 	max_threads      int  = 256
@@ -59,6 +62,17 @@ pub mut:
 	synth_by_name  map[string]&JdkClass
 	regex_cache    map[string]&Regex
 	streams        map[u64]&StreamData
+	juc_sync       &sync.Mutex
+	chm_states     map[u64]&CHMState
+	rlock_states   map[u64]&RLockState
+	cond_states    map[u64]&CondState
+	cdl_states     map[u64]&CDLState
+	cf_states      map[u64]&CFState
+	proxy_handlers map[u64]ObjectRef
+	next_proxy_idx u64
+	loaders        map[u64]&ClassLoader
+	loader_parent  map[u64]ObjectRef
+	next_loader_id u64
 	exited         bool
 	exit_code      int
 }
@@ -91,6 +105,16 @@ pub fn new_vm_state(config VmConfig) !&Vm {
 		thread_by_ref:  map[u64]&ThreadState{}
 		next_thread_id: 1
 		synth_by_name:  map[string]&JdkClass{}
+		juc_sync:       sync.new_mutex()
+		chm_states:     map[u64]&CHMState{}
+		rlock_states:   map[u64]&RLockState{}
+		cond_states:    map[u64]&CondState{}
+		cdl_states:     map[u64]&CDLState{}
+		cf_states:      map[u64]&CFState{}
+		proxy_handlers: map[u64]ObjectRef{}
+		loaders:        map[u64]&ClassLoader{}
+		loader_parent:  map[u64]ObjectRef{}
+		next_loader_id: 1
 		stopwatch:      time.new_stopwatch(time.StopWatchOptions{})
 	}
 	return &Vm{ inner: inner }
@@ -134,13 +158,13 @@ pub fn (mut vm Vm) invoke(class_name string, method string, desc string, args []
 		return VmError{ kind: .linkage, message: 'method not found: ${class_name}.${method}${desc}', offset: -1 }
 	}
 	mut recv := null_ref
-	cargs := if t.m.access & acc_static == 0 {
+	mut cargs := args
+	if t.m.access & acc_static == 0 {
 		if args.len == 0 {
 			return VmError{ kind: .runtime, message: 'instance method ${class_name}.${method} invoked without receiver', offset: -1 }
 		}
-		args[1..]
-	} else {
-		args
+		recv = args[0].ref
+		cargs = args[1..]
 	}
 	mut ts := vm.inner.main_thread
 	r := vm.call_target(t, recv, cargs, mut ts) or { return normalize_uncaught(err) }

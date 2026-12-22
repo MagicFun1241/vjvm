@@ -308,7 +308,7 @@ pub fn (mut vm Vm) cp_resolved(mut rc &RuntimeClass, idx u16) !&ResolvedCpEntry 
 	mut entry := &ResolvedCpEntry{}
 	match c.kind {
 		.field {
-			target_rc := vm.resolve_class(c.cls)!
+			target_rc := vm.resolve_class_for(rc.defining_loader, c.cls)!
 			ft := vm.resolve_field(target_rc, c.s, c.desc)!
 			entry.kind = if ft.is_static {
 				CpResolvedKind.static_field
@@ -318,7 +318,7 @@ pub fn (mut vm Vm) cp_resolved(mut rc &RuntimeClass, idx u16) !&ResolvedCpEntry 
 			entry.ft = ft
 		}
 		.method, .interface_method {
-			target_rc := vm.resolve_class(c.cls)!
+			target_rc := vm.resolve_class_for(rc.defining_loader, c.cls)!
 			// resolution failure is NOT cached as an error: entry.mt stays
 			// none and the dispatch sites apply their native/lambda fallbacks
 			if mt := vm.resolve_method(target_rc, c.s, c.desc) {
@@ -414,7 +414,7 @@ pub fn (mut vm Vm) ref_is_instance(r ObjectRef, class_name string) !bool {
 	if o.kind == .array {
 		return vm.array_assignable(o.class_name, class_name)
 	}
-	rc := vm.resolve_class(o.class_name)!
+	rc := vm.resolve_class_for(o.def_loader, o.class_name)!
 	return vm.rc_is_instance(rc, class_name)
 }
 
@@ -542,7 +542,8 @@ pub fn (mut vm Vm) invoke_virtual_dispatch(recv ObjectRef, cls_name string, e ?&
 			}
 		}
 	}
-	rc := vm.resolve_class(cls_name)!
+	po := vm.heap(recv)!
+	rc := vm.resolve_class_for(po.def_loader, cls_name)!
 	t := vm.resolve_method(rc, name, desc) or {
 		if nf := vm.lookup_native_chain(rc, name, desc) {
 			return vm.call_native_fn(nf, recv, args, mut ts)
@@ -579,7 +580,8 @@ pub fn (mut vm Vm) invoke_interface_or_virtual(recv ObjectRef, cls_name string, 
 			}
 		}
 	}
-	rc := vm.resolve_class(cls_name)!
+	po := vm.heap(recv)!
+	rc := vm.resolve_class_for(po.def_loader, cls_name)!
 	t := vm.resolve_method(rc, name, desc) or {
 		// interface default/abstract resolution over the receiver's ifaces
 		mut queue := []&RuntimeClass{}

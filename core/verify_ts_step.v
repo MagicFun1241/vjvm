@@ -31,7 +31,7 @@ pub fn (mut vm Vm) ts_step(mut st TsState, rc &RuntimeClass, m &MethodInfo, pc i
 		0x0e, 0x0f { ts_push(mut st, VType{ tag: .vdouble }) } // dconst
 		0x10, 0x11 { ts_push(mut st, ts_int()) } // bipush / sipush
 		0x12, 0x13, 0x14 { // ldc / ldc_w / ldc2_w
-			idx := if op == 0x12 { code[at + 1] } else { read_u2(at + 1) }
+			idx := if op == 0x12 { int(code[at + 1]) } else { read_u2(at + 1) }
 			if int(idx) >= rc.class.constants.len {
 				return verr('ldc CP index ${idx} out of range')
 			}
@@ -601,6 +601,6 @@ fn (mut vm Vm) rc_is_instance_checked(cls string, target string) bool {
 	if cls == target || target == 'java/lang/Object' {
 		return true
 	}
-	orc := vm.resolve_class(cls) or { return true }
+	orc := vm.resolve_class_relaxed(cls) or { return true }
 	return vm.rc_is_instance(orc, target)
 }

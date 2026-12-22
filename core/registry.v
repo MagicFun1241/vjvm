@@ -21,11 +21,12 @@ pub:
 
 pub struct JdkClass {
 pub mut:
-	name     string
-	super_c  string // '' only for java/lang/Object itself
-	ifaces   []string
-	is_iface bool
-	fields   []JdkField
+	name       string
+	super_c    string // '' only for java/lang/Object itself
+	ifaces     []string
+	is_iface   bool
+	enum_names []string
+	fields     []JdkField
 	statics  map[string]JavaValue // pure-value static prefill, applied at class init
 	init     ?InitHook            // hook for statics that allocate (System.out, Locale.ROOT, ...)
 	methods  []JdkMethod

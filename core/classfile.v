@@ -147,6 +147,7 @@ pub mut:
 	signature         string
 	source_file       string
 	synthetic         bool
+	defining_loader u64
 }
 
 // find_field locates a declared field by name+descriptor.

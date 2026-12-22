@@ -18,3 +18,7 @@ test/*.jar
 # OS noise
 Thumbs.db
 .DS_Store
+
+# per-loader test fixture compile output
+test/loaderlib_a/
+test/loaderlib_b/
