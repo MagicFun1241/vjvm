@@ -1,11 +1,32 @@
-# vjvm — a JVM bytecode interpreter in V
+# vjvm
 
-`vjvm` is an embeddable Java 17 bytecode interpreter (`class` file major
-version 61) written in pure V. It executes javac-compiled classes with no JVM
-installed at runtime: full instruction set, exceptions, lambdas and string
-concatenation (invokedynamic), records, collections, and Java threads.
+**An embeddable Java 17 runtime written in pure V.**
 
-```
+vjvm executes javac-compiled bytecode directly — no JVM
+is installed, licensed, or invoked at runtime.
+
+## Capabilities
+
+- **Complete instruction set** — the full JVM opcode set over Java 17
+  classfiles (majors 45–61), including `invokedynamic` call sites.
+- **Spec-shaped verification** — structural checks plus a StackMapTable
+  type-state dataflow pass (JVMS §4.10.1): merge-frame continuation,
+  uninitialized-reference tracking, handler frames.
+- **Real threading** — 1:1 OS threads; recursive per-object monitors;
+  `Object.wait/notify`; class initialization per the JVMS 5.5 state machine.
+- **UTF-16 strings as objects** — interning per JVMS 5.1; conversion to host
+  strings happens only at the embedding boundary.
+- **Synthesized JDK** — `java.lang`, collections, concurrency utilities,
+  reflection, streams and `java.util.regex` are provided as V-implemented
+  class shapes registered through a declarative API; no OpenJDK code is used.
+- **Host extension point** — application code can supply `native` methods to
+  bridge into host functionality.
+
+## Quick start
+
+### As a library (V)
+
+```v
 import vjvm
 
 mut cfg := vjvm.VmConfig{
@@ -15,205 +36,96 @@ vm := vjvm.new_vm(cfg)!
 vm.invoke_main('com/example/Main', ['arg1', 'arg2'])!
 ```
 
-## Quick start (CLI)
+### As a CLI
 
 ```
 # point VMODULES at the parent of the repo so `import vjvm` resolves
 VMODULES=$(dirname $(pwd)) v run cmd/vjvm/main.v -cp test/classes Hello
-v run test/golden.v   # sets VMODULES itself and exercises the full suite
 ```
 
-`javac` from a JDK 17+ is only needed to *produce* class files; vjvm itself
-never touches a JVM.
+`javac` (JDK 17+) is required only to produce class files; vjvm itself never
+touches a JVM.
 
-## What runs
+### From Go
 
-Golden-tested against real Java (`test/java/*.java` compared byte-for-byte
-with `java` output):
+Go bindings live in the separate package [`go/vjvm`](go/vjvm/README.md)
+(C-ABI shared library; pure-Go loader on Windows, cgo `dlopen` elsewhere).
 
-- arithmetic with Java edge semantics (MIN_VALUE/-1 wraps, shift masking,
-  float→int NaN→0 clamping, fcmpl/fcmpg NaN ordering)
-- exceptions: throw/catch/finally, chaining, implicit exceptions (NPE,
-  ArrayIndexOutOfBounds, ClassCastException, ArithmeticException, ...),
-  StackOverflowError as a catchable Java object
-- strings as real UTF-16 (`String`, `StringBuilder`, `StringBuffer`), interned
-  constants (JVMS 5.1), `String.format` / `printf` formatting
-- inheritance, interfaces (incl. default methods), `instanceof`/`checkcast`
-  with array covariance
-- records (via `java.lang.runtime.ObjectMethods` bootstraps: equals, hashCode,
-  toString)
-- lambdas and method references (`LambdaMetafactory`: static lambdas, unbound
-  receivers, constructor refs, captured instances; `StringConcatFactory`)
-- collections: `ArrayList`, `HashMap`, `HashSet`, iterators, `Objects`,
-  `Arrays`, `Collections.sort` (with `Comparable` and `Comparator`)
-- `java.lang.Thread`: start/join/sleep/interrupt/daemon,
-  `synchronized`/monitorenter, `Object.wait/notify/notifyAll` — mapped onto V
-  `spawn` + per-object monitors
-- JAR classpath entries (hand-rolled ZIP reader, stored + deflate entries)
+## Java platform coverage
 
-## Library API (`vm.v`)
+Support level per platform area, verified against real Java output
+(byte-compared golden suite):
 
-```v
-pub struct VmConfig {
-pub mut:
-	class_path       []string            // dirs and .jar files
-	parent           ?&ClassLoader       // delegation chain
-	verify           bool = true         // structural verification on load
-	max_frames       int  = 1024         // Java stack depth -> StackOverflowError
-	max_heap_objects u64  = 1_000_000
-	max_threads      int  = 256
-	sink_stdout      ?fn (&Vm, string)   // capture System.out
-	sink_stderr      ?fn (&Vm, string)
-	stdin_hook       ?fn () ?string
-}
+| Area | Level | Notes |
+|---|---|---|
+| Instruction set & classfile (majors 45–61) | Full | all constant-pool tags, MUTF-8, records, StackMapTable |
+| Verification | Full | structural + type-state dataflow (JVMS §4.10.1), toggle via config |
+| Exceptions | Full | throw/catch/finally, chaining, implicit exceptions, `StackOverflowError` as a Java object |
+| `java.lang` core | Full | Object/Class/Throwable hierarchy, String/StringBuilder/StringBuffer, Math/StrictMath, wrapper classes, Enum machinery (`values`/`valueOf`/ordinals) |
+| String formatting | Full | `String.format`/`printf`, Java-compatible number formatting |
+| Collections | Partial | `ArrayList`, `HashMap`, `HashSet`, iterators, `Objects`/`Arrays` utilities, `Collections.sort` with `Comparable`/`Comparator`; no TreeMap/TreeSet/PriorityQueue/LinkedList/ArrayDeque |
+| Threads & monitors | Full | `Thread` lifecycle, `synchronized`, `Object.wait/notify`, `Thread.State`, interrupt/daemon |
+| `java.util.concurrent` | Partial | `ConcurrentHashMap`, `ReentrantLock` + `Condition`, `CountDownLatch`, atomics (`AtomicInteger/Long/Boolean/Reference`), basic `CompletableFuture` (dependent stages, `supplyAsync`/`runAsync`), `TimeUnit`; no `ForkJoinPool`/`ThreadPoolExecutor`/`BlockingQueue`/`Semaphore` |
+| Reflection & annotations | Full | Method/Field/Constructor/Modifier, `Method.invoke`, runtime annotation read-back, `java.lang.reflect.Proxy` (`InvocationHandler` dispatch), `java.lang.reflect.Array` |
+| Lambdas & method refs | Full | `LambdaMetafactory` (static, instance-captured, constructor refs), `StringConcatFactory`, `ObjectMethods` (records) |
+| Streams | Full | lazy `Stream`/`IntStream`/`LongStream`/`DoubleStream`, `Optional` family, `Collectors` |
+| Regex | Full | `java.util.regex` `Pattern`/`Matcher` over a backtracking UTF-16 engine (`core/regex.v`) |
+| Classloading | Partial | classpath dirs/JARs (hand-rolled ZIP reader), parent delegation, `defineClass`; opt-in per-loader namespaces behind `per_loader_namespaces` config |
+| `java.io` | Partial | `System` streams, `PrintStream`, `InputStream`; host stdin/stdout sinks |
+| XML (host side) | Full | built-in well-formedness parser (`core/xml.v`) for plugin-descriptor documents — exposed to the host, not as `javax.xml` |
 
-pub fn new_vm(config VmConfig) !&Vm
+Deferred scope: AWT/Swing, `java.text` date formatting, NIO.2 file API,
+`ForkJoinPool`/`ThreadPoolExecutor`, JPMS modules, `sun.misc.Unsafe` and
+friends (rejected with clear errors).
 
-// execution
-vm.invoke_main('com/foo/Main', ['a'])!              // static main(String[]), joins non-daemon threads
-vm.invoke('com/foo/Calc', 'add', '(II)I', args)!    // static or instance (receiver as args[0])
-vm.call_method(ref, 'toString', [])!                // dynamic dispatch on an object
-vm.define_class(name, bytes)!                       // register pre-loaded bytes
+## Library API
 
-// value bridge
-s := vm.make_string('hello')!                       // V string -> Java String ref
-text := vm.string_of(java_string_value)!            // Java String -> V string
-vm.get_static('java/lang/System', 'out')!
-vm.class_of(ref)!
-```
+The embedding surface — `VmConfig`, lifecycle, invocation, the value
+bridge, the `VmError` model, native-method and JDK-class registration — is
+documented in [`docs/API.md`](docs/API.md).
 
-### Error model
+## Architecture
 
-Every failure is a `VmError` (implements V's `IError`): `.format`,
-`.verification`, `.linkage`, `.runtime`, `.unsupported`, `.native`, `.io`,
-`.exit`. Uncaught Java exceptions surface as `VmError{kind: .uncaught,
-exception: ?ObjectRef}` — inspect them via `vm.call_method(exc, 'getMessage',
-[])` or print with `vm.print_exception(ref)`.
+The module is a three-layer package tree with no import cycles: the `vjvm`
+root is a thin facade re-exporting the engine, `vjvm.core` is the
+interpreter, and `vjvm.jdk` registers the synthesized JDK builtins.
 
-### Native methods
-
-Provide Java `native` methods from the host:
-
-```v
-vm.register_native('com/foo/Glue', 'compute', '(II)I',
-	fn (vm &vjvm.Vm, ctx &vjvm.NativeContext, args []vjvm.JavaValue) !vjvm.JavaValue {
-		return vjvm.int_value(args[0].i + args[1].i)
-	})
-```
-
-`NativeContext` carries the thread, receiver and the Java stack snapshot.
-
-## Design notes
+### Design notes
 
 - **Values**: `JavaValue` is a tagged union (i64/f64/ObjectRef). long/double
   occupy two frame slots (JVM category 2). Java strings are stored as UTF-16
-  `[]u16`; conversion to V strings happens only at the boundary (lone
-  surrogates survive inside Java-land).
-- **Heap**: `map[u64]&HeapObject` with opaque `ObjectRef{id}` handles. Objects
-  use declared slot layouts per class (index-based, race-free across threads).
-  Boehm GC reclaims unreachable objects; references never move.
-- **Threads**: 1:1 OS threads via V `spawn`. Per-object monitors (recursive,
-  with per-waiter channels for wait/notify). Class initialization follows the
-  JVMS 5.5 state machine (in-progress blocking, erroneous classes).
-- **invokedynamic**: call sites are bootstrapped lazily and cached per BCI.
-- **Verification**: structural checks (branch targets, exception tables,
-  switch shape) plus a full StackMapTable type-state dataflow pass
-  (JVMS §4.10.1: declared-frame continuation, uninitialized-reference
-  tracking, handler frames) behind `config.verify`.
+  `[]u16`; lone surrogates survive inside Java-land.
+- **Heap**: `map[u64]&HeapObject` with opaque `ObjectRef{id}` handles.
+  Objects use declared slot layouts per class (index-based, race-free across
+  threads). Boehm GC reclaims unreachable objects; references never move.
+- **Concurrency**: side tables (`core/juc.v`) hold per-object lock/latch/
+  future state; blocking waits use per-waiter channels; async futures run on
+  detached threads.
+- **invokedynamic**: call sites bootstrap lazily and cache per BCI.
 
-## Using from Go
-
-The C-ABI shared library in `capi/` exposes the embedder API to Go programs:
+## Quality gates
 
 ```
-capi\build.bat          (Windows: produces bin\vjvm_capi.dll; the library is built with -gc none — VM objects live for the process, matching JVM semantics)
-capi/build.sh           (Unix: produces bin/libvjvm_capi.so)
-cd go/vjvm && go test . # binding tests
+v test .             # unit tests: classfile parser, values, UTF-16, zip, XML
+v run test/golden.v  # golden suite: byte-compares vjvm vs java output (needs javac)
+v run test/loader_check.v  # per-loader namespace isolation checks
 ```
 
-## Layout
-
-The module is a three-layer package tree (no import cycles): the `vjvm` root
-is a thin facade re-exporting the engine, `vjvm.core` is the interpreter, and
-`vjvm.jdk` registers the synthesized JDK builtins through the declarative API
-in `core/registry.v`.
-
-| file | contents |
-|---|---|
-| `vm.v`, `aliases.v` | facade: `new_vm`, type re-exports, value-constructor shims |
-| `core/vm.v` | `Vm`/`VmState`, invocation API, host sinks |
-| `core/values.v` | value model, descriptors, errors |
-| `core/classfile.v` | class-file parser (all constant-pool tags, attributes, MUTF-8) |
-| `core/loader.v`, `core/zip.v` | classpath directories, registered bytes, JAR reader |
-| `core/heap.v` | object table, strings, maps/iterators state |
-| `core/link.v` | resolution, field layouts, class initialization, synth class building |
-| `core/interp.v` | the full opcode dispatch loop |
-| `core/exec.v` | invocation, exception dispatch, native glue |
-| `core/registry.v` | declarative `JdkClass` registration API |
-| `core/indy.v` | BootstrapMethods: StringConcatFactory, LambdaMetafactory, ObjectMethods |
-| `core/thread.v` | ThreadState, monitors, Thread lifecycle |
-| `core/verify*.v` | structural + type-state (StackMapTable) verification |
-| `core/format.v` | Java-compatible number formatting + printf |
-| `core/utf.v` | UTF-16 <-> V string conversion, MUTF-8 |
-| `jdk/lang.v` | Object/Class/Throwable/Enum natives + class shapes (interfaces, exception hierarchy) |
-| `jdk/string.v` | String, StringBuilder, StringBuffer natives |
-| `jdk/math.v` | Math, StrictMath |
-| `jdk/wrapper.v` | the 8 wrapper classes: box/unbox, parse, compare, bitops |
-| `jdk/io.v` | System, PrintStream, InputStream |
-| `jdk/thread.v` | Thread natives |
-| `jdk/collections.v` | ArrayList, HashMap, HashSet, iterators, Objects, Arrays, Collections |
-| `jdk/reflect.v` | java.lang.reflect: Method/Field/Constructor/Modifier, Method.invoke, Constructor.newInstance |
-| `jdk/anno.v` | runtime annotation read-back (getAnnotation/isAnnotationPresent/getAnnotations) |
-| `jdk/regex.v` | java.util.regex Pattern/Matcher over the core backtracking engine (`core/regex.v`) |
-| `jdk/stream.v` | lazy Stream/IntStream/LongStream/DoubleStream, Optional family, Collectors |
-| `cmd/vjvm` | CLI runner |
-
-### Registering JDK classes
-
-Every synthesized Java class is registered through one declarative call —
-shape, natives and static prefill together (`core/registry.v`):
-
-```v
-vm.register_jdk_class(
-	name:    'java/lang/Integer'
-	super_c: 'java/lang/Number'
-	ifaces:  ['java/lang/Comparable']
-	fields:  [jdk_field('value', 'I')]
-	statics: { 'MAX_VALUE': int_value(2147483647) }
-	methods: [
-		jdk_method('valueOf', '(I)Ljava/lang/Integer;',
-			fn (vm &core.Vm, _ctx &core.NativeContext, args []core.JavaValue) !core.JavaValue {
-				return alloc_box(mut vm, 'java/lang/Integer', args[0])
-			}),
-	]
-)
-```
-
-Classes build lazily at first resolution; `statics` apply at class
-initialization (use the `init` hook for statics that allocate, e.g.
-`System.out`). `vm.register_native` remains the low-level escape hatch for
-loop-generated registrations.
-
-## Testing
-
-```
-v test .            # unit tests (parser, values, UTF-16, zip, loaders — now in core/)
-v run test/golden.v # golden suite vs the java outputs (needs javac on PATH)
-```
-
-The golden suite compiles `test/java/*.java` with `javac`, runs each with both
-`vjvm` and `java`, and compares stdout/stderr/exit codes.
+The golden suite compiles `test/java/*.java` with `javac`, runs each program
+under both `vjvm` and the reference `java` implementation, and requires
+identical stdout and exit codes (currently 25 programs, including
+concurrency and proxy fixtures). The C-ABI library additionally carries an
+end-to-end Go test suite (`go/vjvm`).
 
 ## Known limitations
 
-- No full JVM verifier (structural checks only); hostile hand-crafted
-  bytecode may misbehave but can't touch host memory.
-- `String.split/matches/replaceAll` use a built-in regex subset (no
-  lookahead/groups yet).
-- Reflection beyond `Class` basics and `java.lang.invoke` plumbing is out of
-  scope; `Unsafe` and friends are rejected with clear errors.
-- Java memory model: `volatile`/final-field semantics are plain accesses;
-  `sun.misc.Unsafe` atomics are not provided.
-- Double.toString uses V's shortest-round-trip digits with Java's notation
+- Reflection beyond the listed surface (generic type metadata,
+  `MethodHandles.Lookup` plumbing) is out of scope; `Unsafe` is rejected
+  with clear errors.
+- Java memory model: `volatile`/final-field semantics are plain accesses.
+- Per-loader namespaces do not track a defining loader on every
+  reflection/`Class` lookup path; object-class dispatch and CP resolution
+  are loader-precise, name-only lookups are global-first.
+- `Double.toString` uses shortest-round-trip digits with Java's notation
   switching; pathological values may differ from HotSpot by formatting
   choices only.
