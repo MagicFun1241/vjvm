@@ -29,6 +29,13 @@ const golden_classes = [
 	'Juc',
 	'JucThr',
 	'ProxyA',
+	'JucCf',
+	'JucFt',
+	'JucQ',
+	'JucEx',
+	'JucSync',
+	'JucColl',
+	'JucFj',
 ]
 
 struct RunOut {

@@ -15,6 +15,11 @@ pub fn register_builtins(mut vm core.Vm) ! {
 	register_concurrent(mut vm)!
 	register_proxy(mut vm)
 	register_classloader(mut vm)
+	register_juc_queues(mut vm)!
+	register_juc_executors(mut vm)!
+	register_juc_synchronizers(mut vm)!
+	register_juc_misc(mut vm)!
+	register_forkjoin(mut vm)!
 	register_regex(mut vm)
 	register_reflect(mut vm)
 	register_anno(mut vm)

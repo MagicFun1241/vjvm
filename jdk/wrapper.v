@@ -227,6 +227,30 @@ fn register_wrapper_natives(mut vm core.Vm) ! {
 		box_desc := '(${spec.prim})Ljava/lang/${short_cls};'
 		cls := spec.cls
 		vm.register_native(spec.cls, 'valueOf', box_desc, fn [cls] (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			// JLS 5.1.7: byte/short/int/long boxes for -128..127 must be
+			// cached so identity comparisons on small values match Java
+			if cls in ['java/lang/Byte', 'java/lang/Short', 'java/lang/Integer', 'java/lang/Long'] {
+				v := args[0].i
+				if v >= -128 && v <= 127 {
+					vm.inner.juc_sync.lock()
+					if cached := vm.inner.box_cache[v] {
+						vm.inner.juc_sync.unlock()
+						return core.reference_value(cached)
+					}
+					vm.inner.juc_sync.unlock()
+					ref := vm.alloc_instance(cls, 1)!
+					mut o := vm.heap(ref)!
+					o.slots[0] = args[0]
+					vm.inner.juc_sync.lock()
+					if existing := vm.inner.box_cache[v] {
+						vm.inner.juc_sync.unlock()
+						return core.reference_value(existing)
+					}
+					vm.inner.box_cache[v] = ref
+					vm.inner.juc_sync.unlock()
+					return core.reference_value(ref)
+				}
+			}
 			ref := vm.alloc_instance(cls, 1)!
 			mut o := vm.heap(ref)!
 			o.slots[0] = args[0]

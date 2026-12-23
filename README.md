@@ -63,9 +63,9 @@ Support level per platform area, verified against real Java output
 | Exceptions | Full | throw/catch/finally, chaining, implicit exceptions, `StackOverflowError` as a Java object |
 | `java.lang` core | Full | Object/Class/Throwable hierarchy, String/StringBuilder/StringBuffer, Math/StrictMath, wrapper classes, Enum machinery (`values`/`valueOf`/ordinals) |
 | String formatting | Full | `String.format`/`printf`, Java-compatible number formatting |
-| Collections | Partial | `ArrayList`, `HashMap`, `HashSet`, iterators, `Objects`/`Arrays` utilities, `Collections.sort` with `Comparable`/`Comparator`; no TreeMap/TreeSet/PriorityQueue/LinkedList/ArrayDeque |
-| Threads & monitors | Full | `Thread` lifecycle, `synchronized`, `Object.wait/notify`, `Thread.State`, interrupt/daemon |
-| `java.util.concurrent` | Partial | `ConcurrentHashMap`, `ReentrantLock` + `Condition`, `CountDownLatch`, atomics (`AtomicInteger/Long/Boolean/Reference`), basic `CompletableFuture` (dependent stages, `supplyAsync`/`runAsync`), `TimeUnit`; no `ForkJoinPool`/`ThreadPoolExecutor`/`BlockingQueue`/`Semaphore` |
+| Collections | Partial | `ArrayList`, `HashMap`, `HashSet`, iterators, `Objects`/`Arrays` utilities, `Collections.sort` with `Comparable`/`Comparator`, `PriorityQueue`; no TreeMap/TreeSet/LinkedList/ArrayDeque |
+| Threads & monitors | Full | `Thread` lifecycle, `synchronized`, `Object.wait/notify`, `Thread.State`, interrupt/daemon, `LockSupport` park/unpark |
+| `java.util.concurrent` | Full | executors (`Executors`, `ThreadPoolExecutor`, `ScheduledExecutorService`, `FutureTask`, `ThreadFactory`), blocking queues (`Linked/ArrayBlockingQueue`, `LinkedBlockingDeque`, `SynchronousQueue`, `PriorityBlockingQueue`), synchronizers (`Semaphore`, `CyclicBarrier`, `Exchanger`, `ReentrantReadWriteLock`), full `CompletableFuture` (combinators, `handle`/`exceptionally`, `allOf`/`anyOf`, timeouts), `ConcurrentHashMap`, `CopyOnWriteArrayList`/`Set`, `ConcurrentLinkedQueue`, adders, atomic arrays/updaters/markable/stamped, `ThreadLocalRandom`, work-stealing `ForkJoinPool` with `RecursiveTask`/`RecursiveAction`; deferred: `ConcurrentSkipListMap`/`Set`, `DelayQueue`, `LinkedTransferQueue`, `Phaser`, `ManagedBlocker` |
 | Reflection & annotations | Full | Method/Field/Constructor/Modifier, `Method.invoke`, runtime annotation read-back, `java.lang.reflect.Proxy` (`InvocationHandler` dispatch), `java.lang.reflect.Array` |
 | Lambdas & method refs | Full | `LambdaMetafactory` (static, instance-captured, constructor refs), `StringConcatFactory`, `ObjectMethods` (records) |
 | Streams | Full | lazy `Stream`/`IntStream`/`LongStream`/`DoubleStream`, `Optional` family, `Collectors` |
@@ -122,6 +122,13 @@ end-to-end Go test suite (`go/vjvm`).
 - Reflection beyond the listed surface (generic type metadata,
   `MethodHandles.Lookup` plumbing) is out of scope; `Unsafe` is rejected
   with clear errors.
+- j.u.c divergences (semantics preserved, mechanics simplified): async
+  stages and executors accept any `Executor` and may run inline or on
+  detached threads; `LongAdder`/`DoubleAdder` use a single cell (no
+  striping); `ConcurrentLinkedQueue` is mutex-guarded, not lock-free;
+  `ForkJoinPool` deques are mutex-based work-stealing with a bounded
+  helping pass; scheduled fixed-rate tasks drift under load; thread
+  factories are recorded but worker creation is internal.
 - Java memory model: `volatile`/final-field semantics are plain accesses.
 - Per-loader namespaces do not track a defining loader on every
   reflection/`Class` lookup path; object-class dispatch and CP resolution

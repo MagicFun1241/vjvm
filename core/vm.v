@@ -70,6 +70,28 @@ pub mut:
 	cf_states      map[u64]&CFState
 	proxy_handlers map[u64]ObjectRef
 	next_proxy_idx u64
+	combo_states   map[u64]&ComboState
+	futask_states  map[u64]&FTState
+	next_combo_id  u64
+	lbq_states     map[u64]&LBQState
+	sq_states      map[u64]&SQState
+	pbq_states     map[u64]&PBQState
+	tpe_states     map[u64]&TPEState
+	sem_states     map[u64]&SEMState
+	cb_states      map[u64]&CBState
+	ex_states      map[u64]&EXState
+	rrwl_states    map[u64]&RRWLState
+	rw_views       map[u64]&RWView
+	aia_states     map[u64]&AIAState
+	ara_states     map[u64]&ARAState
+	cow_states     map[u64]&COWState
+	add_states     map[u64]&ADDState
+	upd_states     map[u64]&UPDState
+	fj_pools       map[u64]&FJPool
+	fj_tasks       map[u64]&FJTState
+	fj_worker_by_tid map[u64]&FJWorker
+	fj_common      ObjectRef
+	box_cache      map[i64]ObjectRef
 	loaders        map[u64]&ClassLoader
 	loader_parent  map[u64]ObjectRef
 	next_loader_id u64
@@ -112,6 +134,27 @@ pub fn new_vm_state(config VmConfig) !&Vm {
 		cdl_states:     map[u64]&CDLState{}
 		cf_states:      map[u64]&CFState{}
 		proxy_handlers: map[u64]ObjectRef{}
+		combo_states:   map[u64]&ComboState{}
+		futask_states:  map[u64]&FTState{}
+		lbq_states:     map[u64]&LBQState{}
+		sq_states:      map[u64]&SQState{}
+		pbq_states:     map[u64]&PBQState{}
+		tpe_states:     map[u64]&TPEState{}
+		sem_states:     map[u64]&SEMState{}
+		cb_states:      map[u64]&CBState{}
+		ex_states:      map[u64]&EXState{}
+		rrwl_states:    map[u64]&RRWLState{}
+		rw_views:       map[u64]&RWView{}
+		aia_states:     map[u64]&AIAState{}
+		ara_states:     map[u64]&ARAState{}
+		cow_states:     map[u64]&COWState{}
+		add_states:     map[u64]&ADDState{}
+		upd_states:     map[u64]&UPDState{}
+		fj_pools:       map[u64]&FJPool{}
+		fj_tasks:       map[u64]&FJTState{}
+		fj_worker_by_tid: map[u64]&FJWorker{}
+		fj_common:      ObjectRef{ id: 0 }
+		box_cache:      map[i64]ObjectRef{}
 		loaders:        map[u64]&ClassLoader{}
 		loader_parent:  map[u64]ObjectRef{}
 		next_loader_id: 1

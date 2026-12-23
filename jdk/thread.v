@@ -66,8 +66,14 @@ fn register_thread_natives(mut vm core.Vm) ! {
 				for a in args {
 					if !core.is_null(a) {
 						ao := vm.heap(a.ref) or { continue }
-						if ao.kind == .instance && ao.class_name == 'java/lang/Runnable' {
-							state.runnable = a.ref
+						if ao.kind == .instance {
+							// any Runnable implementor (lambdas, FutureTask,
+							// user classes), not just receivers literally
+							// named java/lang/Runnable
+							rc := vm.resolve_class(ao.class_name) or { continue }
+							if vm.rc_is_instance(rc, 'java/lang/Runnable') {
+								state.runnable = a.ref
+							}
 						}
 					}
 				}

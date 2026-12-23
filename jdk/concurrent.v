@@ -1071,6 +1071,23 @@ fn cf_complete_with(mut vm core.Vm, cf_ref core.ObjectRef, result core.JavaValue
 // run_cf_deps executes registered dependent stages. Kind semantics:
 // 0 thenApply, 1 thenAccept, 2 thenCompose, 3 thenRun, 4 pipe (target
 // adopts this outcome verbatim), 5 whenComplete.
+// cf_exc_object resolves the Throwable for a failed CF: the stored exc_ref
+// when completeExceptionally carried one, else a synthesized
+// CompletionException carrying the message.
+fn cf_exc_object(mut vm core.Vm, cf_ref core.ObjectRef, emsg string, mut ts &core.ThreadState) !core.ObjectRef {
+	mut st := vm.cf_state_for(cf_ref)
+	st.mu.lock()
+	r := st.exc_ref
+	st.mu.unlock()
+	if r.id != 0 {
+		return r
+	}
+	ref := vm.alloc_instance('java/util/concurrent/CompletionException', 1)!
+	mut o := vm.heap(ref)!
+	o.slots[0] = vm.new_java_string(core.string_to_units(emsg))!
+	return ref
+}
+
 fn run_cf_deps(mut vm core.Vm, deps []core.CFDep, result core.JavaValue, ok bool, emsg string, mut ts &core.ThreadState) {
 	for d in deps {
 		if d.kind == 4 {
@@ -1081,7 +1098,7 @@ fn run_cf_deps(mut vm core.Vm, deps []core.CFDep, result core.JavaValue, ok bool
 			}
 			continue
 		}
-		if !ok && d.kind != 5 {
+		if !ok && !(d.kind in [5, 6, 7, 8]) {
 			// exceptional source propagates to functional dependents
 			cf_complete_with(mut vm, d.target_ref, core.null_value(), false, emsg, mut ts)
 			continue
@@ -1119,7 +1136,7 @@ fn run_cf_deps(mut vm core.Vm, deps []core.CFDep, result core.JavaValue, ok bool
 				if ikind == .pending {
 					// still running: adopt its outcome when it completes
 					ist.mu.lock()
-					ist.deps << core.CFDep{ target_ref: d.target_ref, lam: core.null_ref, kind: 4 }
+					ist.deps << core.CFDep{ target_ref: d.target_ref, lam: core.null_ref, kind: 4, src_ref: inner.ref }
 					ist.mu.unlock()
 				} else if ikind == .done {
 					cf_complete_with(mut vm, d.target_ref, iresult, true, '', mut ts)
@@ -1135,7 +1152,12 @@ fn run_cf_deps(mut vm core.Vm, deps []core.CFDep, result core.JavaValue, ok bool
 				cf_complete_with(mut vm, d.target_ref, core.null_value(), true, '', mut ts)
 			}
 			5 {
-				call_consumer(mut vm, d.lam, '(Ljava/lang/Object;Ljava/lang/Object;)V', [result, core.null_value()], mut ts) or {
+				mut tex := core.null_value()
+				if !ok {
+					tex = core.reference_value(cf_exc_object(mut vm, d.src_ref, emsg, mut ts) or { core.null_ref })
+				}
+				passed := if ok { result } else { core.null_value() }
+				call_consumer(mut vm, d.lam, '(Ljava/lang/Object;Ljava/lang/Object;)V', [passed, tex], mut ts) or {
 					cf_complete_with(mut vm, d.target_ref, core.null_value(), false, '${err}', mut ts)
 					continue
 				}
@@ -1145,8 +1167,214 @@ fn run_cf_deps(mut vm core.Vm, deps []core.CFDep, result core.JavaValue, ok bool
 					cf_complete_with(mut vm, d.target_ref, core.null_value(), false, emsg, mut ts)
 				}
 			}
+			6 {
+				// handle: BiFunction(result, throwable) runs on both outcomes
+				mut tex := core.null_value()
+				if !ok {
+					tex = core.reference_value(cf_exc_object(mut vm, d.src_ref, emsg, mut ts) or { core.null_ref })
+				}
+				passed := if ok { result } else { core.null_value() }
+				out := call_fn(mut vm, d.lam, 'apply', '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;', [passed, tex], mut ts) or {
+					cf_complete_with(mut vm, d.target_ref, core.null_value(), false, '${err}', mut ts)
+					continue
+				}
+				cf_complete_with(mut vm, d.target_ref, out, true, '', mut ts)
+			}
+			7 {
+				// exceptionally: normal completion pipes verbatim; failure runs
+				// the recovery Function and its return becomes the result
+				if ok {
+					cf_complete_with(mut vm, d.target_ref, result, true, '', mut ts)
+					continue
+				}
+				tex := core.reference_value(cf_exc_object(mut vm, d.src_ref, emsg, mut ts) or { core.null_ref })
+				out := call_fn(mut vm, d.lam, 'apply', '(Ljava/lang/Object;)Ljava/lang/Object;', [tex], mut ts) or {
+					cf_complete_with(mut vm, d.target_ref, core.null_value(), false, '${err}', mut ts)
+					continue
+				}
+				cf_complete_with(mut vm, d.target_ref, out, true, '', mut ts)
+			}
+			8 {
+				combo_record(mut vm, d.combo, d.slot, result, ok, emsg, mut ts)
+			}
 			else {}
 		}
+	}
+}
+
+// combo_record absorbs one source completion into a ComboState and fires the
+// target when the trigger condition is met. Combo lambdas run OUTSIDE the
+// combo mutex (they may call back into CF machinery).
+fn combo_record(mut vm core.Vm, combo_id u64, slot int, result core.JavaValue, ok bool, emsg string, mut ts &core.ThreadState) {
+	vm.inner.juc_sync.lock()
+	mut c := ?&core.ComboState(none)
+	if found := vm.inner.combo_states[combo_id] {
+		c = found
+	}
+	vm.inner.juc_sync.unlock()
+	mut cc := c or { return }
+	mut fire := false
+	mut fire_exc := false
+	mut fire_val := core.null_value()
+	mut fire_emsg := ''
+	cc.mu.lock()
+	if cc.fired || slot < 0 || slot >= cc.parts.len {
+		cc.mu.unlock()
+		return
+	}
+	mut p := &cc.parts[slot]
+	if p.done {
+		cc.mu.unlock()
+		return
+	}
+	p.done = true
+	p.ok = ok
+	p.val = result
+	p.emsg = emsg
+	match cc.kind {
+		0, 1, 2 {
+			// both-family: any failure fails the target immediately
+			if !ok {
+				cc.fired = true
+				fire_exc = true
+				fire_emsg = emsg
+			} else if cc.remaining == 1 {
+				cc.fired = true
+				fire = true
+			}
+		}
+		3, 4, 5 {
+			// either-family: first terminal outcome decides
+			cc.fired = true
+			if ok {
+				fire = true
+				fire_val = result
+			} else {
+				fire_exc = true
+				fire_emsg = emsg
+			}
+		}
+		6 {
+			// allOf: any failure fails immediately; countdown to null-completion
+			if !ok {
+				cc.fired = true
+				fire_exc = true
+				fire_emsg = emsg
+			} else if cc.remaining == 1 {
+				cc.fired = true
+				fire = true
+			}
+		}
+		7 {
+			// anyOf: first success wins; all-failed completes exceptionally
+			if ok {
+				cc.fired = true
+				fire = true
+				fire_val = result
+			} else if cc.remaining == 1 {
+				mut any_ok := false
+				for part in cc.parts {
+					if part.done && part.ok {
+						any_ok = true
+					}
+				}
+				if any_ok {
+					cc.fired = true
+					for part in cc.parts {
+						if part.done && part.ok {
+							fire = true
+							fire_val = part.val
+						}
+					}
+				} else {
+					cc.fired = true
+					fire_exc = true
+					fire_emsg = emsg
+				}
+			}
+		}
+		else {}
+	}
+	cc.remaining--
+	cc.mu.unlock()
+	if fire_exc {
+		cf_complete_with(mut vm, cc.target, core.null_value(), false, fire_emsg, mut ts)
+		return
+	}
+	if !fire {
+		return
+	}
+	match cc.kind {
+		0 {
+			out := call_fn(mut vm, cc.lam, 'apply', '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;', [cc.parts[0].val, cc.parts[1].val], mut ts) or {
+				cf_complete_with(mut vm, cc.target, core.null_value(), false, '${err}', mut ts)
+				return
+			}
+			cf_complete_with(mut vm, cc.target, out, true, '', mut ts)
+		}
+		1 {
+			call_consumer(mut vm, cc.lam, '(Ljava/lang/Object;Ljava/lang/Object;)V', [cc.parts[0].val, cc.parts[1].val], mut ts) or {
+				cf_complete_with(mut vm, cc.target, core.null_value(), false, '${err}', mut ts)
+				return
+			}
+			cf_complete_with(mut vm, cc.target, core.null_value(), true, '', mut ts)
+		}
+		2 {
+			call_runnable(mut vm, cc.lam, mut ts) or {
+				cf_complete_with(mut vm, cc.target, core.null_value(), false, '${err}', mut ts)
+				return
+			}
+			cf_complete_with(mut vm, cc.target, core.null_value(), true, '', mut ts)
+		}
+		3 {
+			out := call_fn(mut vm, cc.lam, 'apply', '(Ljava/lang/Object;)Ljava/lang/Object;', [fire_val], mut ts) or {
+				cf_complete_with(mut vm, cc.target, core.null_value(), false, '${err}', mut ts)
+				return
+			}
+			cf_complete_with(mut vm, cc.target, out, true, '', mut ts)
+		}
+		4 {
+			call_consumer(mut vm, cc.lam, '(Ljava/lang/Object;)V', [fire_val], mut ts) or {
+				cf_complete_with(mut vm, cc.target, core.null_value(), false, '${err}', mut ts)
+				return
+			}
+			cf_complete_with(mut vm, cc.target, core.null_value(), true, '', mut ts)
+		}
+		5 {
+			call_runnable(mut vm, cc.lam, mut ts) or {
+				cf_complete_with(mut vm, cc.target, core.null_value(), false, '${err}', mut ts)
+				return
+			}
+			cf_complete_with(mut vm, cc.target, core.null_value(), true, '', mut ts)
+		}
+		6 {
+			cf_complete_with(mut vm, cc.target, core.null_value(), true, '', mut ts)
+		}
+		7 {
+			cf_complete_with(mut vm, cc.target, fire_val, true, '', mut ts)
+		}
+		else {}
+	}
+}
+
+// cf_combo_dep registers a combo dep on one source CF.
+fn cf_combo_dep(mut vm core.Vm, src core.ObjectRef, combo_id u64, slot int, mut ts &core.ThreadState) {
+	mut st := vm.cf_state_for(src)
+	st.mu.lock()
+	if st.kind == .pending {
+		st.deps << core.CFDep{ lam: core.null_ref, kind: 8, combo: combo_id, slot: slot, src_ref: src }
+		st.mu.unlock()
+		return
+	}
+	k := st.kind
+	result := st.result
+	emsg := st.exc_msg
+	st.mu.unlock()
+	dep := core.CFDep{ lam: core.null_ref, kind: 8, combo: combo_id, slot: slot, src_ref: src }
+	if k == .done {
+		run_cf_deps(mut vm, [dep], result, true, '', mut ts)
+	} else {
+		run_cf_deps(mut vm, [dep], core.null_value(), false, emsg, mut ts)
 	}
 }
 
@@ -1185,7 +1413,10 @@ fn cf_wait(mut vm core.Vm, cf_ref core.ObjectRef, mut ts &core.ThreadState, time
 
 // cf_finish_get converts a terminal snapshot into the value get()/join()
 // should return, throwing the Java-side wrapper exceptions.
-fn cf_finish_get(mut vm core.Vm, mut ts &core.ThreadState, kind core.CFStateKind, result core.JavaValue, emsg string, join bool) !core.JavaValue {
+fn cf_finish_get(mut vm core.Vm, mut ts &core.ThreadState, kind core.CFStateKind, result core.JavaValue, emsg string, cancelled bool, join bool) !core.JavaValue {
+	if cancelled {
+		return vm.throw_java(mut ts, 'java/util/concurrent/CancellationException', 'future cancelled')
+	}
 	if kind == .done {
 		return result
 	}
@@ -1232,10 +1463,23 @@ fn cf_async(mut vm core.Vm, cf_ref core.ObjectRef, lam core.ObjectRef, is_suppli
 
 fn register_completable_future(mut vm core.Vm) {
 	vm.register_jdk_class(core.jdk_iface('java/util/concurrent/Future', []string{}))
+	vm.register_jdk_class(core.jdk_iface('java/util/concurrent/CompletionStage', []string{}))
+	vm.register_jdk_class(
+		name:    'java/util/concurrent/Executor'
+		super_c: 'java/lang/Object'
+		is_iface: true
+		methods: [
+			core.jdk_method('execute', '(Ljava/lang/Runnable;)V', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+				// default: detached execution (executors override this native)
+				call_runnable(mut vm, args[0].ref, mut ctx.thread)!
+				return core.void_value()
+			}),
+		]
+	)
 	vm.register_jdk_class(
 		name:    'java/util/concurrent/CompletableFuture'
 		super_c: 'java/lang/Object'
-		ifaces:  ['java/util/concurrent/Future']
+		ifaces:  ['java/util/concurrent/Future', 'java/util/concurrent/CompletionStage']
 		methods: [
 			core.jdk_method('<init>', '()V', fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
 				_ = vm.cf_state_for(ctx.receiver)
@@ -1249,6 +1493,12 @@ fn register_completable_future(mut vm core.Vm) {
 				if !core.is_null(args[0]) {
 					emsg = vm.java_tostring_value(args[0].ref, mut ctx.thread) or { 'exception' }
 				}
+				mut st := vm.cf_state_for(ctx.receiver)
+				st.mu.lock()
+				if !core.is_null(args[0]) {
+					st.exc_ref = args[0].ref
+				}
+				st.mu.unlock()
 				return core.bool_value(cf_complete_with(mut vm, ctx.receiver, core.null_value(), false, emsg, mut ctx.thread))
 			}),
 			core.jdk_method('cancel', '(Z)Z', fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
@@ -1295,16 +1545,28 @@ fn register_completable_future(mut vm core.Vm) {
 			}),
 			core.jdk_method('get', '()Ljava/lang/Object;', fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
 				kind, result, emsg := cf_wait(mut vm, ctx.receiver, mut ctx.thread, -1, true)!
-				return cf_finish_get(mut vm, mut ctx.thread, kind, result, emsg, false)!
+				st := vm.cf_state_for(ctx.receiver)
+				st.mu.lock()
+				cx := st.cancelled
+				st.mu.unlock()
+				return cf_finish_get(mut vm, mut ctx.thread, kind, result, emsg, cx, false)!
 			}),
 			core.jdk_method('get', '(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
 				ms := timeunit_to_ms(mut vm, args[0].i, args[1].ref)!
 				kind, result, emsg := cf_wait(mut vm, ctx.receiver, mut ctx.thread, ms, true)!
-				return cf_finish_get(mut vm, mut ctx.thread, kind, result, emsg, false)!
+				st := vm.cf_state_for(ctx.receiver)
+				st.mu.lock()
+				cx := st.cancelled
+				st.mu.unlock()
+				return cf_finish_get(mut vm, mut ctx.thread, kind, result, emsg, cx, false)!
 			}),
 			core.jdk_method('join', '()Ljava/lang/Object;', fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
 				kind, result, emsg := cf_wait(mut vm, ctx.receiver, mut ctx.thread, -1, false)!
-				return cf_finish_get(mut vm, mut ctx.thread, kind, result, emsg, true)!
+				st := vm.cf_state_for(ctx.receiver)
+				st.mu.lock()
+				cx := st.cancelled
+				st.mu.unlock()
+				return cf_finish_get(mut vm, mut ctx.thread, kind, result, emsg, cx, true)!
 			}),
 			core.jdk_method('getNow', '(Ljava/lang/Object;)Ljava/lang/Object;', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
 				mut st := vm.cf_state_for(ctx.receiver)
@@ -1366,8 +1628,391 @@ fn register_completable_future(mut vm core.Vm) {
 				cf_complete_with(mut vm, ref, args[0], true, '', mut ctx.thread)
 				return core.reference_value(ref)
 			}),
+			// ---- two-source combinators (executor overloads ignore the
+			// executor: stages already run detached / on the completing thread)
+			core.jdk_method('thenCombine', '(Ljava/util/concurrent/CompletionStage;Ljava/util/function/BiFunction;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent_two(mut vm, [ctx.receiver, args[0].ref], args[1].ref, 0, mut ctx.thread)!
+				}),
+			core.jdk_method('thenCombineAsync', '(Ljava/util/concurrent/CompletionStage;Ljava/util/function/BiFunction;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent_two(mut vm, [ctx.receiver, args[0].ref], args[1].ref, 0, mut ctx.thread)!
+				}),
+			core.jdk_method('thenAcceptBoth', '(Ljava/util/concurrent/CompletionStage;Ljava/util/function/BiConsumer;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent_two(mut vm, [ctx.receiver, args[0].ref], args[1].ref, 1, mut ctx.thread)!
+				}),
+			core.jdk_method('thenAcceptBothAsync', '(Ljava/util/concurrent/CompletionStage;Ljava/util/function/BiConsumer;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent_two(mut vm, [ctx.receiver, args[0].ref], args[1].ref, 1, mut ctx.thread)!
+				}),
+			core.jdk_method('runAfterBoth', '(Ljava/util/concurrent/CompletionStage;Ljava/lang/Runnable;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent_two(mut vm, [ctx.receiver, args[0].ref], args[1].ref, 2, mut ctx.thread)!
+				}),
+			core.jdk_method('runAfterBothAsync', '(Ljava/util/concurrent/CompletionStage;Ljava/lang/Runnable;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent_two(mut vm, [ctx.receiver, args[0].ref], args[1].ref, 2, mut ctx.thread)!
+				}),
+			core.jdk_method('applyToEither', '(Ljava/util/concurrent/CompletionStage;Ljava/util/function/Function;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent_two(mut vm, [ctx.receiver, args[0].ref], args[1].ref, 3, mut ctx.thread)!
+				}),
+			core.jdk_method('applyToEitherAsync', '(Ljava/util/concurrent/CompletionStage;Ljava/util/function/Function;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent_two(mut vm, [ctx.receiver, args[0].ref], args[1].ref, 3, mut ctx.thread)!
+				}),
+			core.jdk_method('acceptEither', '(Ljava/util/concurrent/CompletionStage;Ljava/util/function/Consumer;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent_two(mut vm, [ctx.receiver, args[0].ref], args[1].ref, 4, mut ctx.thread)!
+				}),
+			core.jdk_method('acceptEitherAsync', '(Ljava/util/concurrent/CompletionStage;Ljava/util/function/Consumer;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent_two(mut vm, [ctx.receiver, args[0].ref], args[1].ref, 4, mut ctx.thread)!
+				}),
+			core.jdk_method('runAfterEither', '(Ljava/util/concurrent/CompletionStage;Ljava/lang/Runnable;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent_two(mut vm, [ctx.receiver, args[0].ref], args[1].ref, 5, mut ctx.thread)!
+				}),
+			core.jdk_method('runAfterEitherAsync', '(Ljava/util/concurrent/CompletionStage;Ljava/lang/Runnable;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent_two(mut vm, [ctx.receiver, args[0].ref], args[1].ref, 5, mut ctx.thread)!
+				}),
+			// ---- recovery ----
+			core.jdk_method('handle', '(Ljava/util/function/BiFunction;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent(mut vm, ctx.receiver, args[0], 6, mut ctx.thread)!
+				}),
+			core.jdk_method('handleAsync', '(Ljava/util/function/BiFunction;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent(mut vm, ctx.receiver, args[0], 6, mut ctx.thread)!
+				}),
+			core.jdk_method('handleAsync', '(Ljava/util/function/BiFunction;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent(mut vm, ctx.receiver, args[0], 6, mut ctx.thread)!
+				}),
+			core.jdk_method('exceptionally', '(Ljava/util/function/Function;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent(mut vm, ctx.receiver, args[0], 7, mut ctx.thread)!
+				}),
+			core.jdk_method('exceptionallyAsync', '(Ljava/util/function/Function;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent(mut vm, ctx.receiver, args[0], 7, mut ctx.thread)!
+				}),
+			core.jdk_method('exceptionallyAsync', '(Ljava/util/function/Function;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent(mut vm, ctx.receiver, args[0], 7, mut ctx.thread)!
+				}),
+			core.jdk_method('whenCompleteAsync', '(Ljava/util/function/BiConsumer;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent(mut vm, ctx.receiver, args[0], 5, mut ctx.thread)!
+				}),
+			core.jdk_method('whenCompleteAsync', '(Ljava/util/function/BiConsumer;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent(mut vm, ctx.receiver, args[0], 5, mut ctx.thread)!
+				}),
+			// ---- n-ary ----
+			core.jdk_method('allOf', '([Ljava/util/concurrent/CompletableFuture;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					srcs := cf_of_sources(mut vm, args[0])!
+					return cf_dependent_two(mut vm, srcs, core.null_ref, 6, mut ctx.thread)!
+				}),
+			core.jdk_method('anyOf', '([Ljava/util/concurrent/CompletableFuture;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					srcs := cf_of_sources(mut vm, args[0])!
+					return cf_dependent_two(mut vm, srcs, core.null_ref, 7, mut ctx.thread)!
+				}),
+			// ---- timeouts ----
+			core.jdk_method('orTimeout', '(JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					ms := timeunit_to_ms(mut vm, args[0].i, args[1].ref)!
+					cf_timer(mut vm, ctx.receiver, ms, core.null_value(), true)
+					return core.reference_value(ctx.receiver)
+				}),
+			core.jdk_method('completeOnTimeout', '(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					ms := timeunit_to_ms(mut vm, args[1].i, args[2].ref)!
+					cf_timer(mut vm, ctx.receiver, ms, args[0], false)
+					return core.reference_value(ctx.receiver)
+				}),
+			core.jdk_method('minimalCompletionStage', '()Ljava/util/concurrent/CompletionStage;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+					return core.reference_value(ctx.receiver)
+				}),
+			// executor-parameterized variants of existing stages (executor ignored)
+			core.jdk_method('thenApplyAsync', '(Ljava/util/function/Function;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent(mut vm, ctx.receiver, args[0], 0, mut ctx.thread)!
+				}),
+			core.jdk_method('thenAcceptAsync', '(Ljava/util/function/Consumer;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent(mut vm, ctx.receiver, args[0], 1, mut ctx.thread)!
+				}),
+			core.jdk_method('thenRunAsync', '(Ljava/lang/Runnable;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent(mut vm, ctx.receiver, args[0], 3, mut ctx.thread)!
+				}),
+			core.jdk_method('thenComposeAsync', '(Ljava/util/function/Function;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					return cf_dependent(mut vm, ctx.receiver, args[0], 2, mut ctx.thread)!
+				}),
+			core.jdk_method('supplyAsync', '(Ljava/util/function/Supplier;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					ref := vm.alloc_instance('java/util/concurrent/CompletableFuture', 0)!
+					_ = vm.cf_state_for(ref)
+					cf_async(mut vm, ref, args[0].ref, true)
+					return core.reference_value(ref)
+				}),
+			core.jdk_method('runAsync', '(Ljava/lang/Runnable;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;',
+				fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+					ref := vm.alloc_instance('java/util/concurrent/CompletableFuture', 0)!
+					_ = vm.cf_state_for(ref)
+					cf_async(mut vm, ref, args[0].ref, false)
+					return core.reference_value(ref)
+				}),
 		]
 	)
+	register_completion_stage_aliases(mut vm)
+	register_future_task(mut vm)
+}
+
+// --------------------------------------------------------------------------
+// FutureTask
+// --------------------------------------------------------------------------
+
+fn register_future_task(mut vm core.Vm) {
+	vm.register_jdk_class(core.jdk_iface('java/util/concurrent/Callable', []string{}))
+	vm.register_jdk_class(
+		name:    'java/util/concurrent/FutureTask'
+		super_c: 'java/lang/Object'
+		ifaces:  ['java/util/concurrent/Future', 'java/lang/Runnable']
+		methods: [
+			core.jdk_method('<init>', '(Ljava/util/concurrent/Callable;)V', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+				mut ft := vm.ft_state_for(ctx.receiver)
+				ft.callable = args[0].ref
+				_ = vm.cf_state_for(ctx.receiver)
+				return core.void_value()
+			}),
+			core.jdk_method('<init>', '(Ljava/lang/Runnable;Ljava/lang/Object;)V', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+				mut ft := vm.ft_state_for(ctx.receiver)
+				ft.runnable = args[0].ref
+				ft.value = args[1]
+				_ = vm.cf_state_for(ctx.receiver)
+				return core.void_value()
+			}),
+			core.jdk_method('run', '()V', fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+				mut ft := vm.ft_state_for(ctx.receiver)
+				ft.mu.lock()
+				if ft.ran {
+					ft.mu.unlock()
+					return core.void_value()
+				}
+				ft.ran = true
+				callable := ft.callable
+				runnable := ft.runnable
+				fixed := ft.value
+				ft.mu.unlock()
+				mut r := fixed
+				mut ok := true
+				mut emsg := ''
+				if callable.id != 0 {
+					o := vm.heap(callable)!
+					r = vm.invoke_virtual_dispatch(callable, o.class_name, none, 'call', '()Ljava/lang/Object;', [], mut ctx.thread) or {
+						ok = false
+						emsg = '${err}'
+						core.null_value()
+					}
+				} else if runnable.id != 0 {
+					call_runnable(mut vm, runnable, mut ctx.thread) or {
+						ok = false
+						emsg = '${err}'
+					}
+				}
+				cf_complete_with(mut vm, ctx.receiver, r, ok, emsg, mut ctx.thread)
+				return core.void_value()
+			}),
+			core.jdk_method('get', '()Ljava/lang/Object;', fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+				kind, result, emsg := cf_wait(mut vm, ctx.receiver, mut ctx.thread, -1, true)!
+				st := vm.cf_state_for(ctx.receiver)
+				st.mu.lock()
+				cx := st.cancelled
+				st.mu.unlock()
+				return cf_finish_get(mut vm, mut ctx.thread, kind, result, emsg, cx, false)!
+			}),
+			core.jdk_method('get', '(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+				ms := timeunit_to_ms(mut vm, args[0].i, args[1].ref)!
+				kind, result, emsg := cf_wait(mut vm, ctx.receiver, mut ctx.thread, ms, true)!
+				st := vm.cf_state_for(ctx.receiver)
+				st.mu.lock()
+				cx := st.cancelled
+				st.mu.unlock()
+				return cf_finish_get(mut vm, mut ctx.thread, kind, result, emsg, cx, false)!
+			}),
+			core.jdk_method('cancel', '(Z)Z', fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+				mut st := vm.cf_state_for(ctx.receiver)
+				st.mu.lock()
+				if st.kind != .pending {
+					was := st.cancelled
+					st.mu.unlock()
+					return core.bool_value(was)
+				}
+				st.kind = .exc
+				st.cancelled = true
+				st.exc_msg = 'cancelled'
+				st.queue.wake_all()
+				st.mu.unlock()
+				return core.bool_value(true)
+			}),
+			core.jdk_method('isDone', '()Z', fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+				mut st := vm.cf_state_for(ctx.receiver)
+				st.mu.lock()
+				defer {
+					st.mu.unlock()
+				}
+				return core.bool_value(st.kind != .pending)
+			}),
+			core.jdk_method('isCancelled', '()Z', fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+				mut st := vm.cf_state_for(ctx.receiver)
+				st.mu.lock()
+				defer {
+					st.mu.unlock()
+				}
+				return core.bool_value(st.cancelled)
+			}),
+		]
+	)
+}
+
+// cf_stage_kind_fn builds the single-source dependent-stage native for a
+// dep kind (shared by the CompletableFuture and CompletionStage descriptor
+// families).
+fn cf_stage_kind_fn(kind int) core.NativeFn {
+	return fn [kind] (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+		return cf_dependent(mut vm, ctx.receiver, args[0], kind, mut ctx.thread)!
+	}
+}
+
+// cf_combo_stage_fn builds a two-source combo native (source at src_idx,
+// lambda at src_idx+1).
+fn cf_combo_stage_fn(kind int, src_idx int) core.NativeFn {
+	return fn [kind, src_idx] (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+		return cf_dependent_two(mut vm, [ctx.receiver, args[src_idx].ref], args[src_idx + 1].ref, kind, mut ctx.thread)!
+	}
+}
+
+// register_completion_stage_aliases registers the CompletionStage-returning
+// descriptor family of every instance stage on CompletableFuture: javac
+// emits invokeinterface CompletionStage.x(...) with CompletionStage returns
+// when the static type is the interface.
+fn register_completion_stage_aliases(mut vm core.Vm) {
+	cs := 'Ljava/util/concurrent/CompletionStage;'
+	fns := 'Ljava/util/function/Function;'
+	cons := 'Ljava/util/function/Consumer;'
+	bifn := 'Ljava/util/function/BiFunction;'
+	bicons := 'Ljava/util/function/BiConsumer;'
+	run := 'Ljava/lang/Runnable;'
+	exe := 'Ljava/util/concurrent/Executor;'
+	single := [
+		['thenApply', fns, '0'],
+		['thenApplyAsync', fns, '0'],
+		['thenApplyAsync', fns + exe, '0'],
+		['thenAccept', cons, '1'],
+		['thenAcceptAsync', cons, '1'],
+		['thenAcceptAsync', cons + exe, '1'],
+		['thenRun', run, '3'],
+		['thenRunAsync', run, '3'],
+		['thenRunAsync', run + exe, '3'],
+		['thenCompose', fns, '2'],
+		['thenComposeAsync', fns, '2'],
+		['thenComposeAsync', fns + exe, '2'],
+		['whenComplete', bicons, '5'],
+		['whenCompleteAsync', bicons, '5'],
+		['whenCompleteAsync', bicons + exe, '5'],
+		['handle', bifn, '6'],
+		['handleAsync', bifn, '6'],
+		['handleAsync', bifn + exe, '6'],
+		['exceptionally', fns, '7'],
+		['exceptionallyAsync', fns, '7'],
+		['exceptionallyAsync', fns + exe, '7'],
+	]
+	for s in single {
+		desc := '(' + s[1] + ')' + cs
+		vm.register_native('java/util/concurrent/CompletableFuture', s[0], desc, cf_stage_kind_fn(s[2].int()))
+	}
+	both := [
+		['thenCombine', bifn, '0'],
+		['thenCombineAsync', bifn + exe, '0'],
+		['thenAcceptBoth', bicons, '1'],
+		['thenAcceptBothAsync', bicons + exe, '1'],
+		['runAfterBoth', run, '2'],
+		['runAfterBothAsync', run + exe, '2'],
+		['applyToEither', fns, '3'],
+		['applyToEitherAsync', fns + exe, '3'],
+		['acceptEither', cons, '4'],
+		['acceptEitherAsync', cons + exe, '4'],
+		['runAfterEither', run, '5'],
+		['runAfterEitherAsync', run + exe, '5'],
+	]
+	for b in both {
+		desc := '(' + cs + b[1] + ')' + cs
+		vm.register_native('java/util/concurrent/CompletableFuture', b[0], desc, cf_combo_stage_fn(b[2].int(), 1))
+	}
+	vm.register_native('java/util/concurrent/CompletableFuture', 'toCompletableFuture', '()Ljava/util/concurrent/CompletableFuture;',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+			return core.reference_value(ctx.receiver)
+		})
+}
+
+// cf_dependent_two creates a target CF fed by two/n sources via a ComboState
+// (kind: 0 combine, 1 acceptBoth, 2 runAfterBoth, 3 applyToEither,
+// 4 acceptEither, 5 runAfterEither, 6 allOf, 7 anyOf).
+fn cf_dependent_two(mut vm core.Vm, sources []core.ObjectRef, lam core.ObjectRef, kind int, mut ts &core.ThreadState) !core.JavaValue {
+	target := vm.alloc_instance('java/util/concurrent/CompletableFuture', 0)!
+	_ = vm.cf_state_for(target)
+	_ = vm.combo_state_for(target, kind, target, lam, sources.len)
+	for i, s in sources {
+		cf_combo_dep(mut vm, s, target.id, i, mut ts)
+	}
+	return core.reference_value(target)
+}
+
+// cf_timer arms a detached one-shot timer that completes cf after ms:
+// exceptional (orTimeout) or with timeout_val (completeOnTimeout).
+fn cf_timer(mut vm core.Vm, cf_ref core.ObjectRef, ms i64, timeout_val core.JavaValue, as_exc bool) {
+	tref := vm.alloc_instance('java/lang/Thread', 0) or { return }
+	worker := vm.new_thread_state(tref) or { return }
+	the_vm := vm
+	cf := cf_ref
+	tid := worker.id
+	delay := ms
+	t := timeout_val
+	exc := as_exc
+	spawn fn [the_vm, cf, tid, delay, t, exc] () {
+		mut vm := the_vm
+		time.sleep(time.Duration(delay) * time.millisecond)
+		mut ts := vm.juc_thread_by_id(tid) or { return }
+		if exc {
+			cf_complete_with(mut vm, cf, core.null_value(), false, 'timeout', mut ts)
+		} else {
+			cf_complete_with(mut vm, cf, t, true, '', mut ts)
+		}
+		vm.juc_finish_thread(tid)
+	}()
+}
+
+// cf_of_sources extracts the source CF refs from a CompletableFuture[] arg.
+fn cf_of_sources(mut vm core.Vm, arg core.JavaValue) ![]core.ObjectRef {
+	mut out := []core.ObjectRef{}
+	if core.is_null(arg) {
+		return out
+	}
+	ao := vm.heap(arg.ref)!
+	for e in ao.arr {
+		if !core.is_null(e) {
+			out << e.ref
+		}
+	}
+	return out
 }
 
 // cf_dependent registers a dependent stage. If the source is already done,
@@ -1378,7 +2023,7 @@ fn cf_dependent(mut vm core.Vm, src core.ObjectRef, lam core.JavaValue, kind int
 	mut st := vm.cf_state_for(src)
 	st.mu.lock()
 	if st.kind == .pending {
-		st.deps << core.CFDep{ target_ref: target, lam: lam.ref, kind: kind }
+		st.deps << core.CFDep{ target_ref: target, lam: lam.ref, kind: kind, src_ref: src }
 		st.mu.unlock()
 		return core.reference_value(target)
 	}
@@ -1386,7 +2031,7 @@ fn cf_dependent(mut vm core.Vm, src core.ObjectRef, lam core.JavaValue, kind int
 	result := st.result
 	emsg := st.exc_msg
 	st.mu.unlock()
-	dep := core.CFDep{ target_ref: target, lam: lam.ref, kind: kind }
+	dep := core.CFDep{ target_ref: target, lam: lam.ref, kind: kind, src_ref: src }
 	if k == .done {
 		run_cf_deps(mut vm, [dep], result, true, '', mut ts)
 	} else {

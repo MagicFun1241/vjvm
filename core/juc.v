@@ -52,13 +52,18 @@ pub enum CFStateKind {
 // CFDep is a registered dependent stage: when this CF completes, each dep
 // runs its lambda inline on the completing thread and completes `target`.
 // kind: 0 apply, 1 accept, 2 compose, 3 thenRun, 4 pipe (target adopts this
-// CF's outcome verbatim), 5 whenComplete.
+// CF's outcome verbatim), 5 whenComplete, 6 handle, 7 exceptionally,
+// 8 combo-participate (this dep only records into ComboState `combo` as
+// side `slot`; the combo itself completes the target).
 @[heap]
 pub struct CFDep {
 pub:
 	target_ref ObjectRef
 	lam        ObjectRef
 	kind       int
+	combo      u64
+	slot       int
+	src_ref    ObjectRef // the CF this dep is registered on (exc-object lookups)
 }
 
 @[heap]
@@ -68,9 +73,48 @@ pub mut:
 	kind      CFStateKind
 	result    JavaValue
 	exc_msg   string
+	exc_ref   ObjectRef // the Throwable of an exceptional completion, when known
 	cancelled bool
 	queue     &WaitQueue
 	deps      []CFDep
+}
+
+// ComboState tracks a dependent stage that consumes TWO OR MORE sources
+// (thenCombine family, either-family, allOf, anyOf). Each source registers a
+// kind-8 CFDep carrying the combo id and its slot; the combo fires the
+// target when its trigger condition is met.
+@[heap]
+pub struct ComboPart {
+pub mut:
+	done bool
+	ok   bool
+	val  JavaValue
+	emsg string
+}
+
+@[heap]
+pub struct ComboState {
+pub mut:
+	mu        &sync.Mutex
+	kind      int // 0 combine, 1 acceptBoth, 2 runAfterBoth, 3 applyToEither, 4 acceptEither, 5 runAfterEither, 6 allOf, 7 anyOf
+	target    ObjectRef
+	lam       ObjectRef
+	total     int
+	remaining int
+	fired     bool
+	parts     []ComboPart
+}
+
+// FTState backs java.util.concurrent.FutureTask (completion state rides on
+// the same object's CFState).
+@[heap]
+pub struct FTState {
+pub mut:
+	mu       &sync.Mutex
+	ran      bool
+	callable ObjectRef
+	runnable ObjectRef
+	value    JavaValue // fixed result for the (Runnable, V) form
 }
 
 // --------------------------------------------------------------------------
@@ -238,6 +282,46 @@ pub fn (mut vm Vm) cdl_state_for(r ObjectRef, initial i64) &CDLState {
 	return st
 }
 
+pub fn (mut vm Vm) combo_state_for(r ObjectRef, kind int, target ObjectRef, lam ObjectRef, total int) &ComboState {
+	juc_state_lock(mut vm)
+	defer {
+		juc_state_unlock(mut vm)
+	}
+	if st := vm.inner.combo_states[r.id] {
+		return st
+	}
+	mut parts := []ComboPart{}
+	for _ in 0 .. total {
+		parts << ComboPart{ val: null_value() }
+	}
+	st := &ComboState{ mu: sync.new_mutex(), kind: kind, target: target, lam: lam, total: total, remaining: total, parts: parts }
+	vm.inner.combo_states[r.id] = st
+	return st
+}
+
+pub fn (mut vm Vm) ft_state_for(r ObjectRef) &FTState {
+	juc_state_lock(mut vm)
+	defer {
+		juc_state_unlock(mut vm)
+	}
+	if st := vm.inner.futask_states[r.id] {
+		return st
+	}
+	st := &FTState{ mu: sync.new_mutex(), value: null_value() }
+	vm.inner.futask_states[r.id] = st
+	return st
+}
+
+// juc_next_id hands out combo ids.
+pub fn (mut vm Vm) juc_next_id() u64 {
+	juc_state_lock(mut vm)
+	defer {
+		juc_state_unlock(mut vm)
+	}
+	vm.inner.next_combo_id++
+	return vm.inner.next_combo_id
+}
+
 pub fn (mut vm Vm) cf_state_for(r ObjectRef) &CFState {
 	juc_state_lock(mut vm)
 	defer {
@@ -255,6 +339,349 @@ pub fn (mut vm Vm) cf_state_for(r ObjectRef) &CFState {
 // async workers.
 pub fn (mut vm Vm) juc_finish_thread(tsid u64) {
 	vm.finish_thread(tsid)
+}
+
+// LBQState backs LinkedBlockingQueue / ArrayBlockingQueue /
+// LinkedBlockingDeque: items live in the instance's jlist; putters park when
+// full, takers when empty.
+@[heap]
+pub struct LBQState {
+pub mut:
+	mu      &sync.Mutex
+	cap     i64 // -1 = unbounded
+	putters &WaitQueue
+	takers  &WaitQueue
+}
+
+// SQState is a strict two-party handoff slot (SynchronousQueue). One pending
+// producer at a time (extra producers park on `waiters` and retry); the
+// producer parks on its own `cur_ch` until a taker consumes (gen-guarded
+// retraction makes timeout races safe).
+@[heap]
+pub struct SQState {
+pub mut:
+	mu           &sync.Mutex
+	put_val      JavaValue
+	has_put      bool
+	put_gen      u64
+	waiting_take bool
+	cur_ch       chan bool
+	takers       &WaitQueue
+	waiters      &WaitQueue
+}
+
+// PBQState backs PriorityQueue / PriorityBlockingQueue (heap in jlist).
+@[heap]
+pub struct PBQState {
+pub mut:
+	mu    &sync.Mutex
+	cmp   u64 // comparator object id; 0 = natural compareTo
+	queue &WaitQueue // blocking take on an empty PriorityBlockingQueue
+}
+
+pub fn (mut vm Vm) lbq_state_for(r ObjectRef, cap i64) &LBQState {
+	juc_state_lock(mut vm)
+	defer {
+		juc_state_unlock(mut vm)
+	}
+	if st := vm.inner.lbq_states[r.id] {
+		return st
+	}
+	st := &LBQState{ mu: sync.new_mutex(), cap: cap, putters: &WaitQueue{}, takers: &WaitQueue{} }
+	vm.inner.lbq_states[r.id] = st
+	return st
+}
+
+pub fn (mut vm Vm) sq_state_for(r ObjectRef) &SQState {
+	juc_state_lock(mut vm)
+	defer {
+		juc_state_unlock(mut vm)
+	}
+	if st := vm.inner.sq_states[r.id] {
+		return st
+	}
+	st := &SQState{ mu: sync.new_mutex(), put_val: null_value(), cur_ch: chan bool{cap: 1}, takers: &WaitQueue{}, waiters: &WaitQueue{} }
+	vm.inner.sq_states[r.id] = st
+	return st
+}
+
+pub fn (mut vm Vm) pbq_state_for(r ObjectRef, cmp u64) &PBQState {
+	juc_state_lock(mut vm)
+	defer {
+		juc_state_unlock(mut vm)
+	}
+	if st := vm.inner.pbq_states[r.id] {
+		return st
+	}
+	st := &PBQState{ mu: sync.new_mutex(), cmp: cmp, queue: &WaitQueue{} }
+	vm.inner.pbq_states[r.id] = st
+	return st
+}
+
+// TPEState backs ThreadPoolExecutor: pending task refs, on-demand workers,
+// termination latching.
+@[heap]
+pub struct TPEState {
+pub mut:
+	mu          &sync.Mutex
+	pending     []ObjectRef
+	core        int
+	max         int
+	workers     int
+	shutdown    bool
+	termin      bool
+	wqueue      &WaitQueue // workers waiting for work
+	term_q      &WaitQueue // awaitTermination waiters
+	worker_refs []ObjectRef // java Thread objects of live workers
+	factory     ObjectRef
+}
+
+pub fn (mut vm Vm) tpe_state_for(r ObjectRef, core_n int, max_n int) &TPEState {
+	juc_state_lock(mut vm)
+	defer {
+		juc_state_unlock(mut vm)
+	}
+	if st := vm.inner.tpe_states[r.id] {
+		return st
+	}
+	st := &TPEState{
+		mu:     sync.new_mutex()
+		core:   core_n
+		max:    max_n
+		wqueue: &WaitQueue{}
+		term_q: &WaitQueue{}
+	}
+	vm.inner.tpe_states[r.id] = st
+	return st
+}
+
+@[heap]
+pub struct SEMState {
+pub mut:
+	mu      &sync.Mutex
+	permits i64
+	fair    bool
+	queue   &WaitQueue
+}
+
+@[heap]
+pub struct CBState {
+pub mut:
+	mu         &sync.Mutex
+	parties    int
+	count      int
+	generation u64
+	broken     bool
+	queue      &WaitQueue
+	action     ObjectRef
+}
+
+@[heap]
+pub struct EXState {
+pub mut:
+	mu     &sync.Mutex
+	gen    u64
+	has_a  bool
+	has_b  bool
+	slot_a JavaValue
+	slot_b JavaValue
+	queue  &WaitQueue
+}
+
+@[heap]
+pub struct RRWLState {
+pub mut:
+	mu         &sync.Mutex
+	w_owner    u64
+	w_count    u32
+	readers    map[u64]u32
+	queue      &WaitQueue
+	read_view  ObjectRef
+	write_view ObjectRef
+}
+
+// RWView marks a ReadLock/WriteLock view object.
+@[heap]
+pub struct RWView {
+pub:
+	lock_ref ObjectRef
+	write    bool
+}
+
+pub fn (mut vm Vm) sem_state_for(r ObjectRef, permits i64, fair bool) &SEMState {
+	juc_state_lock(mut vm)
+	defer {
+		juc_state_unlock(mut vm)
+	}
+	if st := vm.inner.sem_states[r.id] {
+		return st
+	}
+	st := &SEMState{ mu: sync.new_mutex(), permits: permits, fair: fair, queue: &WaitQueue{} }
+	vm.inner.sem_states[r.id] = st
+	return st
+}
+
+pub fn (mut vm Vm) cb_state_for(r ObjectRef, parties int, action ObjectRef) &CBState {
+	juc_state_lock(mut vm)
+	defer {
+		juc_state_unlock(mut vm)
+	}
+	if st := vm.inner.cb_states[r.id] {
+		return st
+	}
+	st := &CBState{ mu: sync.new_mutex(), parties: parties, action: action, queue: &WaitQueue{} }
+	vm.inner.cb_states[r.id] = st
+	return st
+}
+
+pub fn (mut vm Vm) ex_state_for(r ObjectRef) &EXState {
+	juc_state_lock(mut vm)
+	defer {
+		juc_state_unlock(mut vm)
+	}
+	if st := vm.inner.ex_states[r.id] {
+		return st
+	}
+	st := &EXState{ mu: sync.new_mutex(), slot_a: null_value(), slot_b: null_value(), queue: &WaitQueue{} }
+	vm.inner.ex_states[r.id] = st
+	return st
+}
+
+pub fn (mut vm Vm) rrwl_state_for(r ObjectRef) &RRWLState {
+	juc_state_lock(mut vm)
+	defer {
+		juc_state_unlock(mut vm)
+	}
+	if st := vm.inner.rrwl_states[r.id] {
+		return st
+	}
+	st := &RRWLState{ mu: sync.new_mutex(), readers: map[u64]u32{}, queue: &WaitQueue{}, read_view: null_ref, write_view: null_ref }
+	vm.inner.rrwl_states[r.id] = st
+	return st
+}
+
+pub fn (mut vm Vm) rw_view_for(r ObjectRef, lock_ref ObjectRef, write bool) &RWView {
+	juc_state_lock(mut vm)
+	defer {
+		juc_state_unlock(mut vm)
+	}
+	if st := vm.inner.rw_views[r.id] {
+		return st
+	}
+	st := &RWView{ lock_ref: lock_ref, write: write }
+	vm.inner.rw_views[r.id] = st
+	return st
+}
+
+// COWState guards a CopyOnWriteArrayList/Set's jlist (mutations swap the
+// slice; reads are lock-free snapshots).
+@[heap]
+pub struct COWState {
+pub mut:
+	mu &sync.Mutex
+}
+
+// ADDState is a single-cell adder (LongAdder/DoubleAdder/Accumulator family).
+@[heap]
+pub struct ADDState {
+pub mut:
+	mu        &sync.Mutex
+	ival      i64
+	dval      f64
+	lam       ObjectRef // accumulator operator
+	identity  JavaValue
+}
+
+// UPDState describes an atomic field updater (target class + field key).
+@[heap]
+pub struct UPDState {
+pub mut:
+	mu     &sync.Mutex
+	cls    string
+	key    string
+	vdesc  string
+}
+
+pub fn (mut vm Vm) cow_state_for(r ObjectRef) &COWState {
+	juc_state_lock(mut vm)
+	defer {
+		juc_state_unlock(mut vm)
+	}
+	if st := vm.inner.cow_states[r.id] {
+		return st
+	}
+	st := &COWState{ mu: sync.new_mutex() }
+	vm.inner.cow_states[r.id] = st
+	return st
+}
+
+pub fn (mut vm Vm) add_state_for(r ObjectRef, ival i64, dval f64, lam ObjectRef, identity JavaValue) &ADDState {
+	juc_state_lock(mut vm)
+	defer {
+		juc_state_unlock(mut vm)
+	}
+	if st := vm.inner.add_states[r.id] {
+		return st
+	}
+	st := &ADDState{ mu: sync.new_mutex(), ival: ival, dval: dval, lam: lam, identity: identity }
+	vm.inner.add_states[r.id] = st
+	return st
+}
+
+pub fn (mut vm Vm) upd_state_for(r ObjectRef, cls string, key string, vdesc string) &UPDState {
+	juc_state_lock(mut vm)
+	defer {
+		juc_state_unlock(mut vm)
+	}
+	if st := vm.inner.upd_states[r.id] {
+		return st
+	}
+	st := &UPDState{ mu: sync.new_mutex(), cls: cls, key: key, vdesc: vdesc }
+	vm.inner.upd_states[r.id] = st
+	return st
+}
+
+// AIAState backs AtomicIntegerArray/AtomicLongArray; ARAState backs
+// AtomicReferenceArray.
+@[heap]
+pub struct AIAState {
+pub mut:
+	mu    &sync.Mutex
+	items []i64
+}
+
+@[heap]
+pub struct ARAState {
+pub mut:
+	mu    &sync.Mutex
+	items []JavaValue
+}
+
+pub fn (mut vm Vm) aia_state_for(r ObjectRef, n int) &AIAState {
+	juc_state_lock(mut vm)
+	defer {
+		juc_state_unlock(mut vm)
+	}
+	if st := vm.inner.aia_states[r.id] {
+		return st
+	}
+	st := &AIAState{ mu: sync.new_mutex(), items: []i64{len: n, init: 0} }
+	vm.inner.aia_states[r.id] = st
+	return st
+}
+
+pub fn (mut vm Vm) ara_state_for(r ObjectRef, n int) &ARAState {
+	juc_state_lock(mut vm)
+	defer {
+		juc_state_unlock(mut vm)
+	}
+	if st := vm.inner.ara_states[r.id] {
+		return st
+	}
+	mut items := []JavaValue{len: n, init: null_value()}
+	st := &ARAState{ mu: sync.new_mutex(), items: items }
+	vm.inner.ara_states[r.id] = st
+	return st
 }
 
 // juc_thread_by_id looks up a thread state by numeric id (for detached

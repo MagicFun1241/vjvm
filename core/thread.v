@@ -23,6 +23,10 @@ pub mut:
 	frames         []FrameSnapshot
 	waiting        bool
 	wait_ch        chan bool
+	park_permit    bool // LockSupport unpark credit
+	parked         bool
+	park_ch        chan bool // LockSupport park wake channel
+	tlr_seed       ?i64 // ThreadLocalRandom per-thread generator state
 }
 
 @[heap]
@@ -187,7 +191,7 @@ pub fn (mut vm Vm) new_thread_state(thread_ref ObjectRef) !&ThreadState {
 	id := vm.inner.next_thread_id
 	vm.inner.next_thread_id++
 	vm.inner.threads_sync.unlock()
-	ts := &ThreadState{ id: id, vm: vm, thread_ref: thread_ref }
+	ts := &ThreadState{ id: id, vm: vm, thread_ref: thread_ref, park_ch: chan bool{cap: 1} }
 	vm.inner.threads_sync.lock()
 	vm.inner.threads[id] = ts
 	if thread_ref.id != 0 {
@@ -319,6 +323,8 @@ pub fn (mut vm Vm) thread_interrupt(mut target &ThreadState) {
 	if target.waiting {
 		target.wait_ch.try_push(false)
 	}
+	// LockSupport parkers wake on interrupt too (flag stays set)
+	target.park_ch.try_push(false)
 }
 
 // thread_join polls the target's terminated flag; interruptible.
