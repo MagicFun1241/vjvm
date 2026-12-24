@@ -208,6 +208,20 @@ pub fn (mut vm Vm) thread_start(mut ts &ThreadState) ! {
 		return vm.throw_java(mut ts, 'java/lang/IllegalThreadStateException', 'thread already started')
 	}
 	ts.started = true
+	if vm.inner.config.pooled_threads {
+		// cached-pool dispatch: enqueue the task and spawn a fresh worker
+		// whenever none is PARKED to take it — busy workers never count, so
+		// latch/blocking tasks cannot starve queued tasks
+		vm.inner.tpool_mu.lock()
+		vm.inner.tpool_pending << ts.id
+		need := vm.inner.tpool_idle == 0
+		vm.inner.tpool_wqueue.wake_first()
+		vm.inner.tpool_mu.unlock()
+		if need {
+			vm.tpool_spawn_worker()
+		}
+		return
+	}
 	$if debug_vm ? {
 		eprintln('thread_start: spawning ${ts.id} runnable=${ts.runnable.id}')
 	}
@@ -221,6 +235,46 @@ pub fn (mut vm Vm) thread_start(mut ts &ThreadState) ! {
 	$if debug_vm ? {
 		eprintln('thread_start: spawned ${tid}')
 	}
+}
+
+// tpool_spawn_worker starts one daemon pool worker: it pops Java-thread
+// task ids and runs their bodies (run_thread_body_by_id + finish_thread),
+// parking on the pool queue when idle.
+pub fn (mut vm Vm) tpool_spawn_worker() {
+	tref := vm.alloc_instance('java/lang/Thread', 0) or { return }
+	mut wts := vm.new_thread_state(tref) or { return }
+	wts.daemon = true // pooled workers must never keep the VM alive
+	the_vm := vm
+	wid := wts.id
+	spawn fn [the_vm, wid] () {
+		mut vm := the_vm
+		_ = wid
+		for {
+			mut tsid := u64(0)
+			vm.inner.tpool_mu.lock()
+			if vm.inner.tpool_pending.len > 0 {
+				tsid = vm.inner.tpool_pending[0]
+				vm.inner.tpool_pending.delete(0)
+				vm.inner.tpool_mu.unlock()
+			} else {
+				// park: register our wake channel FIRST, then block on a
+				// true channel receive (no timer polling — time.sleep(1ms)
+				// rounds to ~15ms on Windows and would cap request rate)
+				ch, _ := vm.inner.tpool_wqueue.enqueue()
+				vm.inner.tpool_idle++
+				vm.inner.tpool_mu.unlock()
+				<-ch
+				vm.inner.tpool_mu.lock()
+				vm.inner.tpool_idle--
+				vm.inner.tpool_mu.unlock()
+				continue
+			}
+			vm.run_thread_body_by_id(tsid) or {
+				vm_print_uncaught_by_id(vm, tsid, err)
+			}
+			vm.finish_thread(tsid)
+		}
+	}()
 }
 
 // thread_entry runs a Java thread body. Immutable params only — the Vm

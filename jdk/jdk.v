@@ -18,6 +18,7 @@ pub fn register_builtins(mut vm core.Vm) ! {
 	register_io2(mut vm)!
 	register_charset(mut vm)!
 	register_net_url(mut vm)
+	register_net_sockets(mut vm)!
 	register_juc_queues(mut vm)!
 	register_juc_executors(mut vm)!
 	register_juc_synchronizers(mut vm)!

@@ -21,6 +21,9 @@ pub mut:
 	// per_loader_namespaces gives each java.lang.ClassLoader instance a
 	// private class namespace (default: single global namespace)
 	per_loader_namespaces bool
+	// pooled_threads routes Thread.start through a cached OS-worker pool
+	// instead of spawning a thread per Java thread (default on)
+	pooled_threads bool = true
 	max_frames       int  = 1024
 	max_heap_objects u64  = 1_000_000
 	max_threads      int  = 256
@@ -97,6 +100,14 @@ pub mut:
 	platform_cl    ObjectRef
 	sysprops       map[string]string
 	shutdown_hooks []ObjectRef
+	jnet_handles   map[u64]&JNHandle
+	tpool_mu       &sync.Mutex
+	tpool_pending  []u64
+	tpool_wqueue   &WaitQueue
+	tpool_idle     int
+	stream_handles map[u64]&StreamBinding
+	jnet_stream_sync &sync.RwMutex
+	socket_owners  map[u64]ObjectRef
 	loaders        map[u64]&ClassLoader
 	loader_parent  map[u64]ObjectRef
 	next_loader_id u64
@@ -165,6 +176,12 @@ pub fn new_vm_state(config VmConfig) !&Vm {
 		platform_cl:    ObjectRef{ id: 0 }
 		sysprops:       map[string]string{}
 		shutdown_hooks: []ObjectRef{}
+		jnet_handles:   map[u64]&JNHandle{}
+		tpool_mu:       sync.new_mutex()
+		tpool_wqueue:   &WaitQueue{}
+		stream_handles: map[u64]&StreamBinding{}
+		jnet_stream_sync: sync.new_rwmutex()
+		socket_owners:  map[u64]ObjectRef{}
 		loaders:        map[u64]&ClassLoader{}
 		loader_parent:  map[u64]ObjectRef{}
 		next_loader_id: 1
