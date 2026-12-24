@@ -5,6 +5,7 @@ import os
 pub enum LoaderEntryKind {
 	directory
 	jar
+	jar_bytes
 	bytes
 }
 
@@ -53,6 +54,52 @@ pub fn (mut l ClassLoader) add_bytes(name string, data []u8) {
 	l.entries << LoaderEntry{ kind: .bytes, name: name, data: data.clone() }
 }
 
+// add_jar_bytes registers a JAR from raw bytes (zip-in-zip plugin loading:
+// the outer plugin archive is extracted in memory and its lib/*.jar entries
+// are registered here under a synthetic name).
+pub fn (mut l ClassLoader) add_jar_bytes(name string, data []u8) {
+	jf := read_jar(data) or { return }
+	l.jar_data[name] = data
+	l.jars[name] = jf
+	l.entries << LoaderEntry{ kind: .jar_bytes, path: name }
+}
+
+// resource_bytes looks up a resource by slash-separated path, delegating to
+// the parent loader first (java.lang.ClassLoader getResource semantics).
+pub fn (mut l ClassLoader) resource_bytes(path string) ![]u8 {
+	if p := l.parent {
+		if data := p.resource_bytes(path) {
+			return data
+		}
+	}
+	for e in l.entries {
+		match e.kind {
+			.bytes {
+				if e.name == path {
+					return e.data.clone()
+				}
+			}
+			.jar, .jar_bytes {
+				jf := l.jar_for(e.path)!
+				if e2 := jf.entries[path] {
+					if !e2.is_dir {
+						return jf.entry_bytes(l.jar_data[e.path], path)!
+					}
+				}
+			}
+			.directory {
+				p := os.join_path(e.path, path)
+				if os.is_file(p) {
+					return os.read_bytes(p) or {
+						return VmError{ kind: .io, message: 'cannot read ${p}: ${err}', offset: -1 }
+					}
+				}
+			}
+		}
+	}
+	return VmError{ kind: .linkage, message: 'resource not found: ${path}', offset: -1 }
+}
+
 // add_jar registers a JAR file entry.
 pub fn (mut l ClassLoader) add_jar(path string) ! {
 	data := os.read_bytes(path) or {
@@ -91,7 +138,7 @@ pub fn (mut l ClassLoader) load_bytes(name string) ![]u8 {
 					return data.clone()
 				}
 			}
-			.jar {
+			.jar, .jar_bytes {
 				jf := l.jar_for(e.path)!
 				if e2 := jf.entries[fname] {
 					if !e2.is_dir {
@@ -116,4 +163,49 @@ fn (mut l ClassLoader) jar_for(path string) !&JarFile {
 	}
 	l.add_jar(path)!
 	return l.jars[path]!
+}
+
+// resource_on_loader resolves a resource through a java ClassLoader
+// instance's loader (loader_ref.id != 0) or the platform loader (0),
+// honoring the V-side parent chain.
+pub fn (mut vm Vm) resource_on_loader(loader_ref ObjectRef, path string) ![]u8 {
+	if loader_ref.id != 0 {
+		if mut l := vm.loader_for(loader_ref.id) {
+			if data := l.resource_bytes(path) {
+				return data
+			}
+		}
+	}
+	return vm.inner.loader.resource_bytes(path)
+}
+
+// platform_cl_ref returns (creating on first use) the java ClassLoader
+// instance standing in for the platform/app classpath loader.
+pub fn (mut vm Vm) platform_cl_ref() !ObjectRef {
+	vm.inner.juc_sync.lock()
+	if vm.inner.platform_cl.id != 0 {
+		p := vm.inner.platform_cl
+		vm.inner.juc_sync.unlock()
+		return p
+	}
+	vm.inner.juc_sync.unlock()
+	ref := vm.alloc_instance('java/lang/ClassLoader', 0) or { return ObjectRef{ id: 0 } }
+	mut paths := []JavaValue{}
+	for p in vm.inner.config.class_path {
+		sv := vm.new_java_string(string_to_units(p)) or { continue }
+		paths << sv
+	}
+	arr := vm.alloc_array(.reference, 'Ljava/lang/String;', paths.len) or { return ObjectRef{ id: 0 } }
+	mut ao := vm.heap(arr) or { return ObjectRef{ id: 0 } }
+	for i, v in paths {
+		ao.arr[i] = v
+	}
+	vm.loader_init(ref, reference_value(arr), null_value()) or { return ObjectRef{ id: 0 } }
+	vm.inner.juc_sync.lock()
+	if vm.inner.platform_cl.id == 0 {
+		vm.inner.platform_cl = ref
+	}
+	p := vm.inner.platform_cl
+	vm.inner.juc_sync.unlock()
+	return p
 }

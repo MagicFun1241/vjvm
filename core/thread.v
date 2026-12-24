@@ -27,6 +27,7 @@ pub mut:
 	parked         bool
 	park_ch        chan bool // LockSupport park wake channel
 	tlr_seed       ?i64 // ThreadLocalRandom per-thread generator state
+	context_loader ObjectRef // Thread context ClassLoader instance (0 = bootstrap)
 }
 
 @[heap]

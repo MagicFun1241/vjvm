@@ -300,6 +300,29 @@ fn register_class_reflection(mut vm core.Vm) {
 			}
 			return core.reference_value(arr)
 		})
+	vm.register_native('java/lang/Class', 'getResource', '(Ljava/lang/String;)Ljava/net/URL;',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			name := vm.string_of(args[0]) or { return core.null_value() }
+			o := vm.heap(ctx.receiver) or { return err }
+			lookup := class_resource_name(o.mirror_of, name)
+			data := vm.resource_on_loader(core.null_ref, lookup) or { return core.null_value() }
+			ref := vm.alloc_instance('java/net/URL', 5) or { return err }
+			rc := vm.resolve_class('java/net/URL') or { return err }
+			proto := vm.new_java_string(core.string_to_units('file')) or { return err }
+			fname := vm.new_java_string(core.string_to_units(lookup)) or { return err }
+			vm.set_inst_slot(rc, ref, 'protocol:Ljava/lang/String;', proto) or { return err }
+			vm.set_inst_slot(rc, ref, 'file:Ljava/lang/String;', fname) or { return err }
+			_ = data
+			return core.reference_value(ref)
+		})
+	vm.register_native('java/lang/Class', 'getResourceAsStream', '(Ljava/lang/String;)Ljava/io/InputStream;',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			name := vm.string_of(args[0]) or { return core.null_value() }
+			o := vm.heap(ctx.receiver) or { return err }
+			lookup := class_resource_name(o.mirror_of, name)
+			data := vm.resource_on_loader(core.null_ref, lookup) or { return core.null_value() }
+			return vm.make_byte_array_stream(data, mut ctx.thread) or { return err }
+		})
 	vm.register_native('java/lang/Class', 'cast', '(Ljava/lang/Object;)Ljava/lang/Object;',
 		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
 			o := vm.heap(ctx.receiver)!
@@ -321,7 +344,7 @@ fn register_class_reflection(mut vm core.Vm) {
 		})
 	vm.register_native('java/lang/Class', 'getClassLoader', '()Ljava/lang/ClassLoader;',
 		fn (mut vm core.Vm, mut _ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
-			return core.null_value()
+			return core.reference_value(vm.platform_cl_ref() or { return err })
 		})
 	vm.register_jdk_class(core.jdk_class('java/lang/reflect/Array', 'java/lang/Object'))
 	vm.register_native('java/lang/reflect/Array', 'getLength', '(Ljava/lang/Object;)I',

@@ -92,6 +92,11 @@ pub mut:
 	fj_worker_by_tid map[u64]&FJWorker
 	fj_common      ObjectRef
 	box_cache      map[i64]ObjectRef
+	bas_states     map[u64]&BASState
+	file_streams   map[u64]&FileHandle
+	platform_cl    ObjectRef
+	sysprops       map[string]string
+	shutdown_hooks []ObjectRef
 	loaders        map[u64]&ClassLoader
 	loader_parent  map[u64]ObjectRef
 	next_loader_id u64
@@ -155,6 +160,11 @@ pub fn new_vm_state(config VmConfig) !&Vm {
 		fj_worker_by_tid: map[u64]&FJWorker{}
 		fj_common:      ObjectRef{ id: 0 }
 		box_cache:      map[i64]ObjectRef{}
+		bas_states:     map[u64]&BASState{}
+		file_streams:   map[u64]&FileHandle{}
+		platform_cl:    ObjectRef{ id: 0 }
+		sysprops:       map[string]string{}
+		shutdown_hooks: []ObjectRef{}
 		loaders:        map[u64]&ClassLoader{}
 		loader_parent:  map[u64]ObjectRef{}
 		next_loader_id: 1

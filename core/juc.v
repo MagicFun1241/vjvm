@@ -2,6 +2,7 @@ module core
 
 import sync
 import time
+import os
 
 // java.util.concurrent side-table state. One entry per Java object id,
 // created eagerly by the class <init> native so concurrent access never
@@ -684,6 +685,67 @@ pub fn (mut vm Vm) ara_state_for(r ObjectRef, n int) &ARAState {
 	return st
 }
 
+// FileHandle boxes an os.File so open streams survive the opening native's
+// return (os.create/open yield a File VALUE; storing a &local would dangle).
+@[heap]
+pub struct FileHandle {
+pub mut:
+	f os.File
+}
+
+// BASState backs ByteArrayInputStream (data + cursor).
+@[heap]
+pub struct BASState {
+pub mut:
+	mu   &sync.Mutex
+	data []u8
+	pos  int
+}
+
+// file_stream_of_unlocked fetches an open host file handle for a stream
+// instance (callers manage locking).
+pub fn (mut vm Vm) file_stream_of_unlocked(r ObjectRef) ?&FileHandle {
+	if h := vm.inner.file_streams[r.id] {
+		return h
+	}
+	return none
+}
+
+// file_stream_set stores/overwrites an open host file handle.
+pub fn (mut vm Vm) file_stream_set(r ObjectRef, f os.File) {
+	vm.inner.juc_sync.lock()
+	vm.inner.file_streams[r.id] = &FileHandle{ f: f }
+	vm.inner.juc_sync.unlock()
+}
+
+// file_stream_take removes and returns the open handle for a stream instance
+// (close path).
+pub fn (mut vm Vm) file_stream_take(r ObjectRef) ?&FileHandle {
+	vm.inner.juc_sync.lock()
+	defer {
+		vm.inner.juc_sync.unlock()
+	}
+	mut h := ?&FileHandle(none)
+	if found := vm.inner.file_streams[r.id] {
+		h = found
+	}
+	vm.inner.file_streams.delete(r.id)
+	return h
+}
+
+pub fn (mut vm Vm) bas_state_for(r ObjectRef, data []u8) &BASState {
+	juc_state_lock(mut vm)
+	defer {
+		juc_state_unlock(mut vm)
+	}
+	if st := vm.inner.bas_states[r.id] {
+		return st
+	}
+	st := &BASState{ mu: sync.new_mutex(), data: data }
+	vm.inner.bas_states[r.id] = st
+	return st
+}
+
 // juc_thread_by_id looks up a thread state by numeric id (for detached
 // worker threads that captured only the id).
 pub fn (vm &Vm) juc_thread_by_id(id u64) ?&ThreadState {
@@ -691,4 +753,21 @@ pub fn (vm &Vm) juc_thread_by_id(id u64) ?&ThreadState {
 		return ts
 	}
 	return none
+}
+
+// make_byte_array allocates a Java byte[] carrying `data`.
+pub fn (mut vm Vm) make_byte_array(data []u8, mut ts &ThreadState) !JavaValue {
+	arr := vm.alloc_array(.byte, '[B', data.len) or { return err }
+	mut ao := vm.heap(arr) or { return err }
+	for i, b in data {
+		ao.arr[i] = JavaValue{ kind: .byte, i: i64(b) }
+	}
+	return reference_value(arr)
+}
+
+// make_byte_array_stream wraps bytes in a java/io/ByteArrayInputStream.
+pub fn (mut vm Vm) make_byte_array_stream(data []u8, mut ts &ThreadState) !JavaValue {
+	ref := vm.alloc_instance('java/io/ByteArrayInputStream', 0) or { return err }
+	_ = vm.bas_state_for(ref, data)
+	return reference_value(ref)
 }

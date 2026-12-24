@@ -22,3 +22,10 @@ Thumbs.db
 # per-loader test fixture compile output
 test/loaderlib_a/
 test/loaderlib_b/
+
+# tier-1 scratch
+patch_a*.py
+res_a.txt
+jres_res/
+test/reslib/
+bin/

@@ -167,10 +167,18 @@ fn register_thread_natives(mut vm core.Vm) ! {
 			core.jdk_method('setPriority', '(I)V', fn (mut vm core.Vm, mut _ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
 				return core.void_value()
 			}),
-			core.jdk_method('setContextClassLoader', '(Ljava/lang/ClassLoader;)V', fn (mut vm core.Vm, mut _ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+			core.jdk_method('setContextClassLoader', '(Ljava/lang/ClassLoader;)V', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+				if mut ts := vm.thread_state_of_mut(ctx.receiver) {
+					ts.context_loader = if core.is_null(args[0]) { core.null_ref } else { args[0].ref }
+				}
 				return core.void_value()
 			}),
-			core.jdk_method('getContextClassLoader', '()Ljava/lang/ClassLoader;', fn (mut vm core.Vm, mut _ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+			core.jdk_method('getContextClassLoader', '()Ljava/lang/ClassLoader;', fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+				if mut ts := vm.thread_state_of_mut(ctx.receiver) {
+					if ts.context_loader.id != 0 {
+						return core.reference_value(ts.context_loader)
+					}
+				}
 				return core.null_value()
 			}),
 		]

@@ -142,7 +142,34 @@ fn register_string_fillins(mut vm core.Vm) {
 			}
 			return vm.new_java_string(out)!
 		})
-	vm.register_native('java/lang/String', 'getBytes', '(Ljava/lang/String;)[B',
+		// String(byte[]) / String(byte[],int,int): decode UTF-8 (default charset)
+	vm.register_native('java/lang/String', '<init>', '([B)V',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			ao := vm.heap(args[0].ref) or { return err }
+			mut bytes := []u8{}
+			for e in ao.arr {
+				bytes << u8(e.i)
+			}
+			mut o := vm.heap(ctx.receiver) or { return err }
+			o.kind = .string
+			o.units = core.string_to_units(bytes.bytestr())
+			return core.void_value()
+		})
+	vm.register_native('java/lang/String', '<init>', '([BII)V',
+		fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+			ao := vm.heap(args[0].ref) or { return err }
+			off := int(args[1].i)
+			ln := int(args[2].i)
+			mut bytes := []u8{}
+			for i := 0; i < ln; i++ {
+				bytes << u8(ao.arr[off + i].i)
+			}
+			mut o := vm.heap(ctx.receiver) or { return err }
+			o.kind = .string
+			o.units = core.string_to_units(bytes.bytestr())
+			return core.void_value()
+		})
+vm.register_native('java/lang/String', 'getBytes', '(Ljava/lang/String;)[B',
 		fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
 			// minimal: MUTF-8 bytes regardless of the requested charset name
 			s := core.units_to_string(vm.string_units(ctx.receiver)!)
