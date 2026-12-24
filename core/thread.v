@@ -28,6 +28,12 @@ pub mut:
 	park_ch        chan bool // LockSupport park wake channel
 	tlr_seed       ?i64 // ThreadLocalRandom per-thread generator state
 	context_loader ObjectRef // Thread context ClassLoader instance (0 = bootstrap)
+	// hot-path caches (heap ids are stable forever, so a single-entry
+	// memo per thread is always valid and needs no locking)
+	hcache_id  u64
+	hcache_obj &HeapObject = unsafe { nil }
+	sj_id      u64
+	sj_h       ?&JNHandle
 }
 
 @[heap]
@@ -203,15 +209,14 @@ pub fn (mut vm Vm) new_thread_state(thread_ref ObjectRef) !&ThreadState {
 }
 
 // thread_start spawns the OS thread for a java.lang.Thread instance.
+// Default: cached worker pool (config.pooled_threads) — on Windows the
+// pool's reuse beats 1:1 thread spawn; -no-pool selects direct spawn.
 pub fn (mut vm Vm) thread_start(mut ts &ThreadState) ! {
 	if ts.started {
 		return vm.throw_java(mut ts, 'java/lang/IllegalThreadStateException', 'thread already started')
 	}
 	ts.started = true
 	if vm.inner.config.pooled_threads {
-		// cached-pool dispatch: enqueue the task and spawn a fresh worker
-		// whenever none is PARKED to take it — busy workers never count, so
-		// latch/blocking tasks cannot starve queued tasks
 		vm.inner.tpool_mu.lock()
 		vm.inner.tpool_pending << ts.id
 		need := vm.inner.tpool_idle == 0

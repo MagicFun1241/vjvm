@@ -6,6 +6,7 @@ import os
 fn main() {
 	mut cp := '.'
 	mut verify := true
+	mut pool := true
 	mut main_class := ''
 	mut prog_args := []string{}
 	rest := os.args[1..]
@@ -20,6 +21,10 @@ fn main() {
 			}
 		} else if a == '-no-verify' {
 			verify = false
+			i++
+			continue
+		} else if a == '-no-pool' {
+			pool = false
 			i++
 			continue
 		} else if a == '--' {
@@ -38,8 +43,9 @@ fn main() {
 		exit(2)
 	}
 	mut cfg := vjvm.VmConfig{
-		class_path: cp.split(':')
-		verify:     verify
+		class_path:     cp.split(':')
+		verify:         verify
+		pooled_threads: pool
 	}
 	vm := vjvm.new_vm(cfg) or {
 		eprintln('vjvm: ${err}')

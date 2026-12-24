@@ -61,6 +61,9 @@ fn (mut f Frame) r32i() !i64 {
 }
 
 fn (mut vm Vm) pop_args(mut f Frame, kinds []ValueKind) ![]JavaValue {
+	if kinds.len == 0 {
+		return empty_java_args
+	}
 	mut out := []JavaValue{len: kinds.len}
 	for i := kinds.len - 1; i >= 0; i-- {
 		if is_cat2(kinds[i]) {
@@ -143,6 +146,10 @@ pub fn float_to_java_long(x f64) i64 {
 
 const long_min = i64(-9223372036854775808)
 
+// shared zero-arg slice: natives only read args, so one immutable empty
+// slice replaces a per-call allocation
+const empty_java_args = []JavaValue{}
+
 // execute_frame runs one method frame to completion. Returns the method's
 // return value; Java exceptions propagate as VmError{java_throw} after
 // in-frame dispatch failed and frame monitors were released.
@@ -152,6 +159,7 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 		ts.frames.pop()
 	}
 	code_len := f.m.code.len
+	code := f.m.code
 	for {
 		if f.pc >= code_len {
 			return VmError{
@@ -160,27 +168,71 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				offset:  f.at
 			}
 		}
-		op := f.m.code[f.pc]
+		op := code[f.pc]
 		f.at = f.pc
 		f.pc++
+		// loop-level operand-length guard (mirrors the verifier): validated
+		// ops may fetch immediates below with plain indexing; variable-length
+		// ops (-1/-2) keep the bounds-checked r8/r16/r32 path
+		ol := opcode_operand_len(op)
+		if ol > 0 && f.pc + ol > code_len {
+			return VmError{ kind: .verification, message: 'truncated bytecode in ${f.rc.name}.${f.m.name}', offset: f.at }
+		}
+		$if debug_vm ? {
+			if f.stack.len < 8 {
+				eprintln('SMALL STACK op=${op:02x} m=${f.m.name} slen=${f.stack.len} llen=${f.locals.len} sp=${f.sp} pc=${f.pc}')
+			}
+		}
 		match op {
 			0x00 {} // nop
-			0x01 { f.push_cat1(null_value()) } // aconst_null
-			0x02...0x08 { f.push_cat1(int_value_i64(i64(op) - 3)) } // iconst_m1..5
-			0x09 { f.push_cat2(long_value(0)) }
-			0x0a { f.push_cat2(long_value(1)) }
-			0x0b { f.push_cat1(float_value(f32(0.0))) }
-			0x0c { f.push_cat1(float_value(f32(1.0))) }
-			0x0d { f.push_cat1(float_value(f32(2.0))) }
-			0x0e { f.push_cat2(double_value(0.0)) }
-			0x0f { f.push_cat2(double_value(1.0)) }
+			0x01 { f.stack[f.sp] = null_value(); f.sp++ } // aconst_null
+			0x02...0x08 {
+				f.stack[f.sp] = int_value_i64(i64(op) - 3)
+				f.sp++
+			} // iconst_m1..5
+			0x09 {
+				f.stack[f.sp] = long_value(0)
+				f.stack[f.sp + 1] = pad_value()
+				f.sp += 2
+			}
+			0x0a {
+				f.stack[f.sp] = long_value(1)
+				f.stack[f.sp + 1] = pad_value()
+				f.sp += 2
+			}
+			0x0b {
+				f.stack[f.sp] = float_value(f32(0.0))
+				f.sp++
+			}
+			0x0c {
+				f.stack[f.sp] = float_value(f32(1.0))
+				f.sp++
+			}
+			0x0d {
+				f.stack[f.sp] = float_value(f32(2.0))
+				f.sp++
+			}
+			0x0e {
+				f.stack[f.sp] = double_value(0.0)
+				f.stack[f.sp + 1] = pad_value()
+				f.sp += 2
+			}
+			0x0f {
+				f.stack[f.sp] = double_value(1.0)
+				f.stack[f.sp + 1] = pad_value()
+				f.sp += 2
+			}
 			0x10 {
-				b := f.r8()!
-				f.push_cat1(int_value_i64(i64(i8(b))))
+				b := code[f.pc]
+				f.pc++
+				f.stack[f.sp] = int_value_i64(i64(i8(b)))
+				f.sp++
 			} // bipush
 			0x11 {
-				v := f.r16()!
-				f.push_cat1(int_value_i64(i64(i16(v))))
+				v := (u16(code[f.pc]) << 8) | u16(code[f.pc + 1])
+				f.pc += 2
+				f.stack[f.sp] = int_value_i64(i64(i16(v)))
+				f.sp++
 			} // sipush
 			0x12 {
 				idx := f.r8()!
@@ -204,11 +256,28 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				n := int(f.r8()!)
 				f.push_cat1(f.locals[n])
 			}
-			0x1a...0x1d { f.push_cat1(f.locals[int(op) - 0x1a]) } // iload_n
-			0x1e...0x21 { f.push_cat2(f.locals[int(op) - 0x1e]) } // lload_n
-			0x22...0x25 { f.push_cat1(f.locals[int(op) - 0x22]) } // fload_n
-			0x26...0x29 { f.push_cat2(f.locals[int(op) - 0x26]) } // dload_n
-			0x2a...0x2d { f.push_cat1(f.locals[int(op) - 0x2a]) } // aload_n
+			0x1a...0x1d {
+				f.stack[f.sp] = f.locals[int(op) - 0x1a]
+				f.sp++
+			} // iload_n
+			0x1e...0x21 {
+				f.stack[f.sp] = f.locals[int(op) - 0x1e]
+				f.stack[f.sp + 1] = pad_value()
+				f.sp += 2
+			} // lload_n
+			0x22...0x25 {
+				f.stack[f.sp] = f.locals[int(op) - 0x22]
+				f.sp++
+			} // fload_n
+			0x26...0x29 {
+				f.stack[f.sp] = f.locals[int(op) - 0x26]
+				f.stack[f.sp + 1] = pad_value()
+				f.sp += 2
+			} // dload_n
+			0x2a...0x2d {
+				f.stack[f.sp] = f.locals[int(op) - 0x2a]
+				f.sp++
+			} // aload_n
 			0x2e...0x35 { // *aload
 				idx := f.pop()!
 				aref := f.pop()!
@@ -242,11 +311,26 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				n := int(f.r8()!)
 				f.locals[n] = f.pop()!
 			}
-			0x3b...0x3e { f.locals[int(op) - 0x3b] = f.pop()! } // istore_n
-			0x3f...0x42 { f.locals[int(op) - 0x3f] = f.pop_cat2()! } // lstore_n
-			0x43...0x46 { f.locals[int(op) - 0x43] = f.pop()! } // fstore_n
-			0x47...0x4a { f.locals[int(op) - 0x47] = f.pop_cat2()! } // dstore_n
-			0x4b...0x4e { f.locals[int(op) - 0x4b] = f.pop()! } // astore_n
+			0x3b...0x3e {
+				f.sp--
+				f.locals[int(op) - 0x3b] = f.stack[f.sp]
+			} // istore_n
+			0x3f...0x42 {
+				f.sp -= 2
+				f.locals[int(op) - 0x3f] = f.stack[f.sp]
+			} // lstore_n
+			0x43...0x46 {
+				f.sp--
+				f.locals[int(op) - 0x43] = f.stack[f.sp]
+			} // fstore_n
+			0x47...0x4a {
+				f.sp -= 2
+				f.locals[int(op) - 0x47] = f.stack[f.sp]
+			} // dstore_n
+			0x4b...0x4e {
+				f.sp--
+				f.locals[int(op) - 0x4b] = f.stack[f.sp]
+			} // astore_n
 			0x4f...0x56 { // *astore
 				mut v := f.pop()!
 				if op == 0x50 || op == 0x52 { // lastore / dastore
@@ -356,9 +440,11 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				f.stack[f.sp - 1] = a
 			}
 			0x60 { // iadd
-				b := f.pop()!
-				a := f.pop()!
-				f.push_cat1(int_value_i64(jint(a.i + b.i)))
+				f.sp -= 2
+				a := f.stack[f.sp]
+				b := f.stack[f.sp + 1]
+				f.stack[f.sp] = int_value_i64(jint(a.i + b.i))
+				f.sp++
 			}
 			0x61 { // ladd
 				b := f.pop_cat2()!
@@ -376,9 +462,11 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				f.push_cat2(double_value(a.f + b.f))
 			}
 			0x64 { // isub
-				b := f.pop()!
-				a := f.pop()!
-				f.push_cat1(int_value_i64(jint(a.i - b.i)))
+				f.sp -= 2
+				a := f.stack[f.sp]
+				b := f.stack[f.sp + 1]
+				f.stack[f.sp] = int_value_i64(jint(a.i - b.i))
+				f.sp++
 			}
 			0x65 { // lsub
 				b := f.pop_cat2()!
@@ -396,9 +484,11 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				f.push_cat2(double_value(a.f - b.f))
 			}
 			0x68 { // imul
-				b := f.pop()!
-				a := f.pop()!
-				f.push_cat1(int_value_i64(jint(a.i * b.i)))
+				f.sp -= 2
+				a := f.stack[f.sp]
+				b := f.stack[f.sp + 1]
+				f.stack[f.sp] = int_value_i64(jint(a.i * b.i))
+				f.sp++
 			}
 			0x69 { // lmul
 				b := f.pop_cat2()!
@@ -564,8 +654,9 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				f.push_cat2(long_value(a.i ^ b.i))
 			}
 			0x84 { // iinc
-				n := int(f.r8()!)
-				c := i8(f.r8()!)
+				n := int(code[f.pc])
+				c := i8(code[f.pc + 1])
+				f.pc += 2
 				f.locals[n].i = jint(f.locals[n].i + i64(c))
 			}
 			0x85 { // i2l
@@ -653,32 +744,39 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				f.push_cat1(int_value(r))
 			}
 			0x99...0x9e { // ifeq..ifle
-				v := f.pop()!
-				t := f.branch_s16()!
+				f.sp--
+				v := f.stack[f.sp]
+				off := i16((u16(code[f.pc]) << 8) | u16(code[f.pc + 1]))
+				f.pc += 2
 				if icmp(op, v.i) {
-					f.pc = t
+					f.pc = f.at + int(off)
 				}
 			}
 			0x9f...0xa4 { // if_icmpeq..ifle
-				b := f.pop()!
-				a := f.pop()!
-				t := f.branch_s16()!
+				f.sp -= 2
+				a := f.stack[f.sp]
+				b := f.stack[f.sp + 1]
+				off := i16((u16(code[f.pc]) << 8) | u16(code[f.pc + 1]))
+				f.pc += 2
 				if icmp(op, jint(a.i - b.i)) {
-					f.pc = t
+					f.pc = f.at + int(off)
 				}
 			}
 			0xa5, 0xa6 { // if_acmpeq / if_acmpne
-				b := f.pop()!
-				a := f.pop()!
-				t := f.branch_s16()!
+				f.sp -= 2
+				a := f.stack[f.sp]
+				b := f.stack[f.sp + 1]
+				off := i16((u16(code[f.pc]) << 8) | u16(code[f.pc + 1]))
+				f.pc += 2
 				eq := a.ref.id == b.ref.id
 				if (op == 0xa5 && eq) || (op == 0xa6 && !eq) {
-					f.pc = t
+					f.pc = f.at + int(off)
 				}
 			}
 			0xa7 { // goto
-				t := f.branch_s16()!
-				f.pc = t
+				off := i16((u16(code[f.pc]) << 8) | u16(code[f.pc + 1]))
+				f.pc += 2
+				f.pc = f.at + int(off)
 			}
 			0xa8, 0xa9, 0xc9 {
 				return VmError{ kind: .verification, message: 'jsr/ret are invalid in class files >= 51 (opcode 0x${op:02x})', offset: f.at }
@@ -722,13 +820,16 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 				}
 			}
 			0xac { // ireturn
-				return f.pop()!
+				f.sp--
+				return f.stack[f.sp]
 			}
 			0xad, 0xaf { // lreturn / dreturn
-				return f.pop_cat2()!
+				f.sp -= 2
+				return f.stack[f.sp]
 			}
 			0xae, 0xb0 { // freturn / areturn
-				return f.pop()!
+				f.sp--
+				return f.stack[f.sp]
 			}
 			0xb1 { // return
 				return void_value()
@@ -807,7 +908,13 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 					}
 					return e
 				}
-				o := vm.heap(recv.ref)!
+				// single-entry heap memo: the receiver object is stable, so
+				// the per-call RwMutex+map lookup only pays on class change
+				if ts.hcache_id != recv.ref.id {
+					ts.hcache_obj = vm.heap(recv.ref)!
+					ts.hcache_id = recv.ref.id
+				}
+				o := ts.hcache_obj
 				r := vm.invoke_virtual_dispatch(recv.ref, o.class_name, ent, ent.name, ent.desc, args, mut ts) or {
 					if vm.throw_in_frame(mut f, err, mut ts)! {
 						continue
@@ -834,14 +941,46 @@ pub fn (mut vm Vm) execute_frame(mut f Frame, mut ts &ThreadState) !JavaValue {
 					return e
 				}
 				vm.note_pc(f, mut ts)
-				r := vm.invoke_special_by_name(f.rc, ent.nrc or { return VmError{ kind: .linkage, message: 'invokespecial on non-method constant', offset: f.at } }, ent.name, ent.desc, recv.ref, args, mut ts) or {
-					if vm.throw_in_frame(mut f, err, mut ts)! {
+				// fast path: when the ACC_SUPER remap cannot apply,
+				// invoke_special_by_name returns exactly the per-site
+				// resolved target — call it without re-resolving
+				mut via_ent := false
+				mut call_res := JavaValue{}
+				mut call_err := ?IError(none)
+				if t := ent.mt {
+					if ent.name == '<init>' || f.rc.class.access & acc_super == 0 || t.m.access & acc_private != 0 {
+						via_ent = true
+					} else if nrc := ent.nrc {
+						if !is_proper_superclass(f.rc, nrc) {
+							via_ent = true
+						}
+					} else {
+						via_ent = true
+					}
+					if via_ent {
+						call_res = vm.call_target(t, recv.ref, args, mut ts) or {
+							call_err = err
+							JavaValue{}
+						}
+					}
+				}
+				if !via_ent {
+					nrc := ent.nrc or {
+						return VmError{ kind: .linkage, message: 'invokespecial on non-method constant', offset: f.at }
+					}
+					call_res = vm.invoke_special_by_name(f.rc, nrc, ent.name, ent.desc, recv.ref, args, mut ts) or {
+						call_err = err
+						JavaValue{}
+					}
+				}
+				if e := call_err {
+					if vm.throw_in_frame(mut f, e, mut ts)! {
 						continue
 					}
-					return err
+					return e
 				}
 				if desc.ret_kind != .void {
-					f.push_val(r)
+					f.push_val(call_res)
 				}
 			}
 			0xb8 { // invokestatic

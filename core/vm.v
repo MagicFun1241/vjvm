@@ -22,8 +22,8 @@ pub mut:
 	// private class namespace (default: single global namespace)
 	per_loader_namespaces bool
 	// pooled_threads routes Thread.start through a cached OS-worker pool
-	// instead of spawning a thread per Java thread (default on)
-	pooled_threads bool = true
+	// instead of spawning a thread per Java thread
+	pooled_threads   bool = true
 	max_frames       int  = 1024
 	max_heap_objects u64  = 1_000_000
 	max_threads      int  = 256
@@ -107,7 +107,6 @@ pub mut:
 	tpool_idle     int
 	stream_handles map[u64]&StreamBinding
 	jnet_stream_sync &sync.RwMutex
-	socket_owners  map[u64]ObjectRef
 	loaders        map[u64]&ClassLoader
 	loader_parent  map[u64]ObjectRef
 	next_loader_id u64
@@ -181,7 +180,6 @@ pub fn new_vm_state(config VmConfig) !&Vm {
 		tpool_wqueue:   &WaitQueue{}
 		stream_handles: map[u64]&StreamBinding{}
 		jnet_stream_sync: sync.new_rwmutex()
-		socket_owners:  map[u64]ObjectRef{}
 		loaders:        map[u64]&ClassLoader{}
 		loader_parent:  map[u64]ObjectRef{}
 		next_loader_id: 1

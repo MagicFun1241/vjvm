@@ -108,6 +108,7 @@ pub mut:
 	desc         MethodDesc
 	annotations  []AnnotationData
 	anno_default ?&AnnValue
+	native_fn    ?NativeFn // direct native impl, filled for JDK methods
 	code         []u8
 	max_stack    int
 	max_locals   int

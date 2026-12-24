@@ -61,9 +61,6 @@ pub fn register_net_sockets(mut vm core.Vm) ! {
 				rc := vm.resolve_class('java/net/Socket$SocketInputStream') or { return err }
 				usv := vm.new_java_string(core.string_to_units('socket')) or { return err }
 				vm.set_inst_slot(rc, ref, 'owner:Ljava/lang/String;', usv) or { return err }
-				vm.inner.juc_sync.lock()
-				vm.inner.socket_owners[ref.id] = ctx.receiver
-				vm.inner.juc_sync.unlock()
 				vm.jnet_bind_stream(ref, ctx.receiver, h)
 				return core.reference_value(ref)
 			}),
@@ -75,9 +72,6 @@ pub fn register_net_sockets(mut vm core.Vm) ! {
 				rc := vm.resolve_class('java/net/Socket$SocketOutputStream') or { return err }
 				usv := vm.new_java_string(core.string_to_units('socket')) or { return err }
 				vm.set_inst_slot(rc, ref, 'owner:Ljava/lang/String;', usv) or { return err }
-				vm.inner.juc_sync.lock()
-				vm.inner.socket_owners[ref.id] = ctx.receiver
-				vm.inner.juc_sync.unlock()
 				vm.jnet_bind_stream(ref, ctx.receiver, h)
 				return core.reference_value(ref)
 			}),
@@ -110,10 +104,31 @@ pub fn register_net_sockets(mut vm core.Vm) ! {
 		fields:  [core.jdk_field('owner', 'Ljava/lang/String;')]
 		methods: [
 			core.jdk_method('read', '()I', fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
-				r := vm.jnet_read_byte(ctx.receiver) or {
+				mut ts := ctx.thread
+				r := vm.jnet_read_byte_ts(ctx.receiver, mut ts) or {
 					return vm.throw_java(mut ctx.thread, 'java/io/IOException', 'read failed: ${err.msg()}')
 				}
 				return core.int_value(r)
+			}),
+			core.jdk_method('read', '([B)I', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
+				mut ao := vm.heap(args[0].ref) or { return err }
+				ln := ao.arr.len
+				if ln <= 0 {
+					return core.int_value(0)
+				}
+				mut buf := []u8{len: ln}
+				n := vm.jnet_read_bulk(ctx.receiver, mut buf) or {
+					return vm.throw_java(mut ctx.thread, 'java/io/IOException', 'read failed: ${err.msg()}')
+				}
+				if n <= 0 {
+					return core.int_value(-1)
+				}
+				for i := 0; i < n; i++ {
+					mut slot := ao.arr[i]
+					slot.i = i64(buf[i])
+					ao.arr[i] = slot
+				}
+				return core.int_value(n)
 			}),
 			core.jdk_method('read', '([BII)I', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
 				off := int(args[1].i)
@@ -150,36 +165,35 @@ pub fn register_net_sockets(mut vm core.Vm) ! {
 		fields:  [core.jdk_field('owner', 'Ljava/lang/String;')]
 		methods: [
 			core.jdk_method('write', '(I)V', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
-				sock := socket_owner_of(mut vm, ctx.receiver) or { return err }
-				vm.jnet_write(sock, [u8(args[0].i & 0xFF)]) or {
-					return vm.throw_java(mut ctx.thread, 'java/io/IOException', 'write failed')
+				mut ts := ctx.thread
+				vm.jnet_write_ts(ctx.receiver, [u8(args[0].i & 0xFF)], mut ts) or {
+					return vm.throw_java(mut ctx.thread, 'java/io/IOException', 'write failed: ${err.msg()}')
 				}
 				return core.void_value()
 			}),
 			core.jdk_method('write', '([BII)V', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
-				sock := socket_owner_of(mut vm, ctx.receiver) or { return err }
+				mut ts := ctx.thread
 				ao := vm.heap(args[0].ref) or { return err }
 				off := int(args[1].i)
 				ln := int(args[2].i)
-				mut buf := []u8{len: ln}
-				for i := 0; i < ln; i++ {
-					buf[i] = u8(ao.arr[off + i].i & 0xFF)
-				}
-				vm.jnet_write(sock, buf) or {
-					return vm.throw_java(mut ctx.thread, 'java/io/IOException', 'write failed')
+				vm.jnet_write_slots_ts(ctx.receiver, ao.arr, off, ln, mut ts) or {
+					return vm.throw_java(mut ctx.thread, 'java/io/IOException', 'write failed: ${err.msg()}')
 				}
 				return core.void_value()
 			}),
 			core.jdk_method('write', '([B)V', fn (mut vm core.Vm, mut ctx core.NativeContext, args []core.JavaValue) !core.JavaValue {
-				mut ao := vm.heap(args[0].ref) or { return err }
-				alen := ao.arr.len
-				return vm.invoke_virtual_dispatch(ctx.receiver, 'java/net/Socket$SocketOutputStream', none, 'write', '([BII)V', [
-					args[0],
-					core.int_value(0),
-					core.int_value(alen),
-				], mut ctx.thread) or { return err }
+				mut ts := ctx.thread
+				ao := vm.heap(args[0].ref) or { return err }
+				vm.jnet_write_slots_ts(ctx.receiver, ao.arr, 0, ao.arr.len, mut ts) or {
+					return vm.throw_java(mut ctx.thread, 'java/io/IOException', 'write failed: ${err.msg()}')
+				}
+				return core.void_value()
 			}),
-			core.jdk_method('flush', '()V', fn (mut vm core.Vm, mut _ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+			core.jdk_method('flush', '()V', fn (mut vm core.Vm, mut ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
+				mut ts := ctx.thread
+				vm.jnet_force_flush_ts(ctx.receiver, mut ts) or {
+					return vm.throw_java(mut ctx.thread, 'java/io/IOException', 'flush failed: ${err.msg()}')
+				}
 				return core.void_value()
 			}),
 			core.jdk_method('close', '()V', fn (mut vm core.Vm, mut _ctx core.NativeContext, _args []core.JavaValue) !core.JavaValue {
@@ -188,18 +202,6 @@ pub fn register_net_sockets(mut vm core.Vm) ! {
 		]
 	)
 	register_inet_address(mut vm)
-}
-
-// socket_owner_of resolves the Socket behind a stream-view instance.
-fn socket_owner_of(mut vm core.Vm, stream_ref core.ObjectRef) !core.ObjectRef {
-	vm.inner.juc_sync.lock()
-	defer {
-		vm.inner.juc_sync.unlock()
-	}
-	if sock := vm.inner.socket_owners[stream_ref.id] {
-		return sock
-	}
-	return core.VmError{ kind: .runtime, message: 'stream not bound to a socket', offset: -1 }
 }
 
 fn register_inet_address(mut vm core.Vm) {

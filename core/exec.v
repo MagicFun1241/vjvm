@@ -15,7 +15,6 @@ pub struct NativeContext {
 pub mut:
 	thread   &ThreadState
 	receiver ObjectRef
-	frames   []FrameSnapshot
 }
 
 pub struct Frame {
@@ -126,9 +125,6 @@ fn line_for(m &MethodInfo, pc int) int {
 
 pub fn (mut vm Vm) register_native(class_name string, method string, desc string, f NativeFn) {
 	vm.inner.natives_sync.lock()
-	defer {
-		vm.inner.natives_sync.unlock()
-	}
 	vm.inner.natives['${class_name}.${method}${desc}'] = f
 	// keep the synthetic class declaration in sync so method resolution and
 	// reflection see registered natives as real members (declared at the
@@ -143,6 +139,25 @@ pub fn (mut vm Vm) register_native(class_name string, method string, desc string
 		if !dup {
 			c.methods << JdkMethod{ name: method, desc: desc, f: f }
 		}
+	}
+	vm.inner.natives_sync.unlock()
+	// patch an already-materialized class so late registrations take the
+	// direct native_fn path too (plain store; equivalent value on races)
+	vm.inner.classes_sync.rlock()
+	if rc := vm.inner.classes[class_name] {
+		if mut m := rc.methods_by_key['${method}:${desc}'] {
+			m.native_fn = f
+		}
+	}
+	vm.inner.classes_sync.runlock()
+}
+
+// promote_native stores the impl onto a shared MethodInfo. V mutability
+// propagation forbids writing through an immutable binding, so this goes
+// through an identity pointer cast; the pointee is always heap-shared.
+fn promote_native(m &MethodInfo, f NativeFn) {
+	unsafe {
+		(&MethodInfo(m)).native_fn = f
 	}
 }
 
@@ -196,7 +211,7 @@ pub fn (mut vm Vm) lookup_native_chain_arity(rc &RuntimeClass, name string, arg_
 
 // native_context builds the NativeContext handed to native methods.
 pub fn (mut vm Vm) native_context(mut ts &ThreadState, receiver ObjectRef) NativeContext {
-	return NativeContext{ thread: ts, receiver: receiver, frames: ts.frames.clone() }
+	return NativeContext{ thread: ts, receiver: receiver }
 }
 
 fn (mut vm Vm) call_native_fn(nf NativeFn, receiver ObjectRef, args []JavaValue, mut ts &ThreadState) !JavaValue {
@@ -273,10 +288,16 @@ pub fn (mut vm Vm) call_target(t MethodTarget, receiver ObjectRef, args []JavaVa
 	return res
 }
 
-// call_method_native invokes a native/abstract method via the registry,
-// walking the declaring class chain.
+// call_method_native invokes a native/abstract method. The declaring
+// MethodInfo usually carries the impl directly (JDK shapes fill native_fn at
+// registration); the registry chain walk is the fallback and promotes its
+// result onto the MethodInfo so later hits skip the lookup.
 fn (mut vm Vm) call_method_native(t MethodTarget, receiver ObjectRef, args []JavaValue, mut ts &ThreadState) !JavaValue {
+	if nf := t.m.native_fn {
+		return vm.call_native_fn(nf, receiver, args, mut ts)
+	}
 	if nf := vm.lookup_native_chain(t.rc, t.m.name, t.m.descriptor) {
+		promote_native(t.m, nf)
 		return vm.call_native_fn(nf, receiver, args, mut ts)
 	}
 	return VmError{
@@ -382,9 +403,12 @@ pub fn (mut vm Vm) throw_in_frame(mut f Frame, err IError, mut ts &ThreadState) 
 	for h in f.m.handlers {
 		if f.at >= h.start_pc && f.at < h.end_pc {
 			if h.catch_type.len == 0 || vm.ref_is_instance(exc, h.catch_type)! {
-				f.stack.clear()
+				// keep the stack's full allocated length: the interpreter's
+				// fast ops index stack[sp] directly and rely on the
+				// max_stack+8 invariant (slots above sp are never read)
 				f.sp = 0
-				f.push_cat1(reference_value(exc))
+				f.stack[0] = reference_value(exc)
+				f.sp = 1
 				f.pc = h.handler_pc
 				return true
 			}
@@ -538,13 +562,21 @@ pub fn (mut vm Vm) invoke_virtual_dispatch(recv ObjectRef, cls_name string, e ?&
 	if entry := e {
 		if ic := entry.mic {
 			if ic.recv.name == cls_name {
+				// cached native target: skip the frame machinery entirely
+				// (a native call adds no interpreter frame, so no depth
+				// check, locals, or monitor handling applies)
+				if ic.target.m.code.len == 0 {
+					if nf := ic.target.m.native_fn {
+						return vm.call_native_fn(nf, recv, args, mut ts)
+					}
+				}
 				return vm.call_target(ic.target, recv, args, mut ts)
 			}
 		}
 	}
 	po := vm.heap(recv)!
 	rc := vm.resolve_class_for(po.def_loader, cls_name)!
-	t := vm.resolve_method(rc, name, desc) or {
+	mut t := vm.resolve_method(rc, name, desc) or {
 		if nf := vm.lookup_native_chain(rc, name, desc) {
 			return vm.call_native_fn(nf, recv, args, mut ts)
 		}
@@ -554,8 +586,20 @@ pub fn (mut vm Vm) invoke_virtual_dispatch(recv ObjectRef, cls_name string, e ?&
 		return err
 	}
 	if t.m.code.len == 0 {
-		if nf := vm.lookup_native_chain(t.rc, name, desc) {
-			return vm.call_native_fn(nf, recv, args, mut ts)
+		// native target — cacheable like bytecode, since the impl is
+		// deterministic per (declaring class, name, desc)
+		if fn0 := t.m.native_fn {
+			if mut entry := e {
+				entry.mic = &InlineCache{ recv: rc, target: t }
+			}
+			return vm.call_native_fn(fn0, recv, args, mut ts)
+		}
+		if found := vm.lookup_native_chain(t.rc, name, desc) {
+			promote_native(t.m, found)
+			if mut entry := e {
+				entry.mic = &InlineCache{ recv: rc, target: t }
+			}
+			return vm.call_native_fn(found, recv, args, mut ts)
 		}
 		if lam := vm.lambda_of(recv) {
 			return vm.call_lambda(lam, args, mut ts)
@@ -582,7 +626,7 @@ pub fn (mut vm Vm) invoke_interface_or_virtual(recv ObjectRef, cls_name string, 
 	}
 	po := vm.heap(recv)!
 	rc := vm.resolve_class_for(po.def_loader, cls_name)!
-	t := vm.resolve_method(rc, name, desc) or {
+	mut t := vm.resolve_method(rc, name, desc) or {
 		// interface default/abstract resolution over the receiver's ifaces
 		mut queue := []&RuntimeClass{}
 		for ifc in rc.interfaces {
@@ -611,8 +655,18 @@ pub fn (mut vm Vm) invoke_interface_or_virtual(recv ObjectRef, cls_name string, 
 		}
 	}
 	if t.m.code.len == 0 {
-		if nf := vm.lookup_native_chain(t.rc, name, desc) {
-			return vm.call_native_fn(nf, recv, args, mut ts)
+		if fn0 := t.m.native_fn {
+			if mut entry := e {
+				entry.mic = &InlineCache{ recv: rc, target: t }
+			}
+			return vm.call_native_fn(fn0, recv, args, mut ts)
+		}
+		if found := vm.lookup_native_chain(t.rc, name, desc) {
+			promote_native(t.m, found)
+			if mut entry := e {
+				entry.mic = &InlineCache{ recv: rc, target: t }
+			}
+			return vm.call_native_fn(found, recv, args, mut ts)
 		}
 		if lam := vm.lambda_of(recv) {
 			return vm.call_lambda(lam, args, mut ts)

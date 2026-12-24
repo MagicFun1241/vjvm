@@ -1,5 +1,8 @@
-// k6 load script: 8 VUs for 10s against the HttpSrv fixture.
-// Usage: k6 run -e PORT=8090 bench/k6_http.js
+// k6 load script for the HTTP fixtures.
+//   MODE=close  (default): Connection:close against HttpSrv
+//   MODE=ka                 : keep-alive against HttpSrvKA (k6 reuses
+//                             connections by default within a VU)
+// Usage: k6 run -e PORT=8090 [-e MODE=ka] bench/k6_http.js
 import http from 'k6/http';
 
 export const options = {

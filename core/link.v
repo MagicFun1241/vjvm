@@ -551,8 +551,13 @@ pub fn (mut vm Vm) ensure_initialized_named(name string, mut ts &ThreadState) ! 
 	vm.ensure_initialized(mut rc, mut ts)!
 }
 
-// ensure_initialized runs <clinit> on first active use (JVMS 5.5).
+// ensure_initialized runs <clinit> on first active use (JVMS 5.5). The
+// done-state fast check skips the lock on every steady-state static access;
+// all transition paths below remain fully locked.
 pub fn (mut vm Vm) ensure_initialized(mut rc &RuntimeClass, mut ts &ThreadState) ! {
+	if rc.state == .done {
+		return
+	}
 	rc.init_lock.lock()
 	for rc.state == .in_progress && rc.init_thread != ts.id {
 		rc.init_cond.wait()
@@ -723,6 +728,7 @@ fn (mut vm Vm) build_jdk_class(c &JdkClass) !&RuntimeClass {
 			name:       jm.name
 			descriptor: jm.desc
 			desc:       md
+			native_fn:  jm.f
 		}
 	}
 	if c.enum_names.len > 0 {
